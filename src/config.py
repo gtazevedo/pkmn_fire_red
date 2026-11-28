@@ -134,7 +134,8 @@ class Config:
     # [FIX v18.3] Novas recompensas inspiradas em Peter Whiddy
     max_op_level_reward_scale: float = 0.2
     heal_reward_scale:         float = 80.0
-    heal_min_prior_hp_ratio:   float = 0.65
+    heal_min_prior_hp_ratio:   float = 0.70
+    center_full_heal_bonus:    float = 60.0
     # Quando o agente esgotar os tiles do mapa, ele ganha uma punição de tempo leve
     max_explore_reward_per_map: float = 150.0
     stale_map_penalty:          float = 0.0
@@ -203,15 +204,18 @@ class Config:
     max_tm_macro_attempts_per_episode:    int   = 2
     wasted_macro_penalty:                 float = -0.25
 
-    # [FIX v32 / v32e] Captura, Poké Mart, troca forçada, fuga tática e anti-status spam
-    capture_new_species_bonus:            float = 120.0
-    pokeball_throw_bonus:                 float = 15.0
+    # [FIX v32 / v32e / v32g] Captura, Poké Mart, troca forçada, fuga tática e anti-status/switch spam
+    capture_new_species_bonus:            float = 65.0
+    pokeball_throw_bonus:                 float = 5.0
     max_capture_macro_attempts_per_battle: int  = 2
+    potion_trigger_hp_pct:                float = 0.38
+    potion_macro_bonus:                   float = 25.0
     mart_buy_bonus:                       float = 80.0
     super_effective_bonus:                float = 3.0
     flee_trainer_penalty:                 float = -5.0
     flee_trainer_cursor_penalty:          float = -1.0
     status_move_spam_penalty:             float = -1.5
+    voluntary_switch_spam_penalty:        float = -4.0
     unnecessary_flee_penalty:             float = -25.0
     smart_flee_bonus:                     float = 15.0
     forced_switch_bonus:                  float = 10.0
@@ -220,8 +224,9 @@ class Config:
     entry_bonus_revisit:       float = 0.0    # era 2.0
     whiteout_entry_cooldown:   int   = 500
     levelup_weight:       float = 60.0
-    max_rewarded_level_base:      int   = 24
-    max_rewarded_level_per_badge: int   = 12
+    max_rewarded_level_base:          int   = 24
+    max_rewarded_level_per_badge:     int   = 12
+    max_rewarded_level_per_extra_mon: int   = 10
     badge_weight:         float = 100.0
     milestone_weight:     float = 10.0
     parcel_pickup_bonus:   float = 150.0

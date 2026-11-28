@@ -575,3 +575,142 @@ def test_forced_switch_slot_selection_low_hp_curriculum_unlock_and_tactical_obs(
     _, r_flee2, _, _, _ = env.step(ActionSpace.NAMES.index("A"))
     assert np.isclose(env._rewards.heal, heal_mid)
     assert np.isclose(r_flee2, 0.0)
+
+
+def test_v32g_active_slot_badge_capture_cap_and_voluntary_switch_spam(tmp_path):
+    from src.advisor import RamAdvisor
+    from src.config import CFG, ActionSpace
+    from src.env import PokemonEnv
+    from src.progress import EpisodeStats, ProgressManager, RewardAccumulator
+    from src.strategist import Strategist
+    from src.vision import VisionEngine
+
+    enc32 = 0x4B55982C
+    ram = _make_full_ram(enc32=enc32)
+    sb1 = 0x025560
+    struct.pack_into("<iiI", ram, 262144 + 0x5040, 24, 24, 0x02031000)
+    struct.pack_into("<hh", ram, sb1, 12, 35)
+    struct.pack_into("<HH", ram, sb1 + 0x0430, 4, 5 ^ (enc32 & 0xFFFF))
+    struct.pack_into("<I", ram, RamReader._BATTLE_TYPE_FLAGS_OFFSET, 0x04)
+
+    # 4 Pokemon na party (species 1, 16, 19, 56) -> com 0 insignias can_capture=0.0; com 1 insignia can_capture=1.0
+    p_base = RamReader._PLAYER_PARTY_OFFSET
+    pid, otid = 0, 0x12345678
+    k16 = (pid ^ otid) & 0xFFFF
+    party_specs = [(1, 9, 25, 28), (16, 5, 16, 16), (19, 4, 14, 14), (56, 6, 19, 19)]
+    for idx, (sp, lvl, hp, mhp) in enumerate(party_specs):
+        pb = p_base + idx * RamReader._MON_STRUCT_SIZE
+        struct.pack_into("<II", ram, pb, pid, otid)
+        struct.pack_into("<H", ram, pb + 32, sp ^ k16)
+        ram[pb + 84] = lvl
+        struct.pack_into("<HH", ram, pb + 86, hp, mhp)
+
+    b0 = RamReader._BATTLE_MONS_OFFSET
+    b1 = b0 + RamReader._BATTLE_MON_SIZE
+    struct.pack_into("<H", ram, b0 + 0x00, 56)  # Mankey ativo (slot 3)
+    struct.pack_into("<4H", ram, b0 + 0x0C, 33, 0, 0, 0)
+    ram[b0 + 0x21], ram[b0 + 0x22] = TYPE_NORMAL, TYPE_NORMAL
+    ram[b0 + 0x24 : b0 + 0x28] = bytes([35, 0, 0, 0])
+    struct.pack_into("<H", ram, b0 + 0x28, 19)
+    ram[b0 + 0x2A] = 6
+    struct.pack_into("<H", ram, b0 + 0x2C, 19)
+
+    struct.pack_into("<H", ram, b1 + 0x00, 21)  # Spearow selvagem (novo)
+    ram[b1 + 0x21], ram[b1 + 0x22] = TYPE_NORMAL, TYPE_FLYING
+    struct.pack_into("<H", ram, b1 + 0x28, 4)
+    struct.pack_into("<H", ram, b1 + 0x2C, 16)
+
+    assert RamReader.get_active_battle_party_slot(ram) == 3
+
+    info_0b = {
+        "gMain_callback2": 0x08011101, "badges": 0,
+        "p1_lvl": 9, "p1_hp": 25, "p1_maxhp": 28,
+        "p2_lvl": 5, "p2_hp": 16, "p2_maxhp": 16,
+        "p3_lvl": 4, "p3_hp": 14, "p3_maxhp": 14,
+        "p4_lvl": 6, "p4_hp": 19, "p4_maxhp": 19,
+    }
+    assert RamReader.get_battle_observation(ram, info_0b)[11] == 0.0
+    assert RamReader.get_battle_observation(ram, {**info_0b, "badges": 1})[11] == 1.0
+
+    # Voluntary switch spam penalty: 1a troca voluntaria = 0.0, 2a troca consecutiva vivo sem dano = -4.0
+    class StubRetroEnv:
+        def get_ram(self):
+            return ram
+
+    env = PokemonEnv.__new__(PokemonEnv)
+    env.env_id = 0
+    env._fixed_state_file = None
+    env._enable_stochasticity = False
+    env.env = StubRetroEnv()
+    env._total_steps_ref = [3_000_000]
+    env._cached_total_steps = 3_000_000
+    env._stats = EpisodeStats()
+    env._stats.reset({**info_0b, "p1_hp": 25})
+    env._stats.was_in_battle = True
+    env._stats.last_enemy_hp = 4
+    env._stats.initial_enemy_hp = 16
+    env._stats.max_enemy_lvl_ever = 3
+    env._rewards = RewardAccumulator()
+    env._advisor = RamAdvisor()
+    env._strategist = Strategist(advisor=env._advisor, async_mode=False)
+    env._strategist._ollama_cooldown_until = 1e18
+    env._progress = ProgressManager(progress_dir=str(tmp_path), state_file="/tmp/Start.state.gz")
+    env._vision = VisionEngine()
+    env._episode_num = 1
+    env._farm_ratio_threshold = 0.90
+    env._map_history = []
+    env._last_map_transition_step = 0
+    env._explore_reward_per_map = {}
+    env._prev_map_key = (3, 19)
+    env._ever_left_interior = True
+    env._steps_interior_only = 0
+    env._battle_screenshot_saved = True
+    env._had_parcel_in_ep = False
+    env._had_teachy_tv_in_ep = False
+    env._battle_potion_attempts = 0
+    env._battle_potion_cooldown = 0
+    env._battle_capture_attempts = 0
+    env._battle_capture_cooldown = 0
+    env._episode_tm_attempts = 0
+    env._mart_buy_rewarded_in_ep = False
+    env._mart_buy_attempts = 0
+    env._owned_species_in_ep = {1, 16, 19, 56}
+    env._prev_party_size_in_ep = 4
+    env._last_battle_best_slot = 0
+    env._last_battle_best_mult = 1.0
+    env._last_was_trainer_battle = False
+    env._battle_captured_this_battle = False
+    env._last_overworld_tile = ()
+    env._pending_event_save_flags = 0
+    env._steps_in_current_map = 5
+    env._last_overworld_move_action = None
+    env._last_script_lock = False
+    env._last_cb2 = 0x08011101
+    env._battle_switch_cooldown = 0
+    env._battle_active_key = (3, 56)
+    env._battle_active_hp_prev = 19
+    env._battle_voluntary_switches_no_dmg = 0
+    env._battle_dmg_at_last_switch = 0
+    env._smart_flee_rewarded_since_heal = False
+
+    env._run_action = lambda act: (
+        np.zeros((160, 240, 3), dtype=np.uint8),
+        np.zeros((84, 84, 1), dtype=np.uint8),
+        {**info_0b, "map_bank": 3, "map_id": 19, "e1_lvl": 3, "e1_hp": 4, "e1_maxhp": 16},
+    )
+
+    # 1a troca voluntaria: Mankey(3, 56) -> Pidgey(1, 16) vivo -> 0.0
+    struct.pack_into("<H", ram, b0 + 0x00, 16)
+    struct.pack_into("<H", ram, b0 + 0x28, 16)
+    ram[b0 + 0x2A] = 5
+    struct.pack_into("<H", ram, b0 + 0x2C, 16)
+    _, r_sw1, _, _, _ = env.step(ActionSpace.NAMES.index("A"))
+    assert np.isclose(r_sw1, 0.0)
+
+    # 2a troca voluntaria consecutiva sem dano: Pidgey(1, 16) -> Rattata(2, 19) -> -4.0
+    struct.pack_into("<H", ram, b0 + 0x00, 19)
+    struct.pack_into("<H", ram, b0 + 0x28, 14)
+    ram[b0 + 0x2A] = 4
+    struct.pack_into("<H", ram, b0 + 0x2C, 14)
+    _, r_sw2, _, _, _ = env.step(ActionSpace.NAMES.index("A"))
+    assert np.isclose(r_sw2, CFG.voluntary_switch_spam_penalty)

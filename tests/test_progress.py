@@ -462,3 +462,40 @@ def test_cutscene_script_lock_prevents_false_stuck_and_antimem_config():
     assert CFG.reset_random_noop_max > 0
     assert CFG.reset_random_walk_max > 0
     assert 0.0 < CFG.coord_dropout_prob <= 0.5
+
+
+def test_v32g_multimon_level_cap_fatigue_and_center_full_heal_bonus():
+    # 1. party_size=4 escala level_cap alem de 24 (permite treinar toda a equipe sem teto bloqueado)
+    stats = EpisodeStats()
+    stats.reset({
+        "p1_lvl": 9, "p1_hp": 28, "p1_maxhp": 28,
+        "p2_lvl": 6, "p2_hp": 18, "p2_maxhp": 18,
+        "p3_lvl": 5, "p3_hp": 16, "p3_maxhp": 16,
+        "p4_lvl": 4, "p4_hp": 15, "p4_maxhp": 15,
+    })
+    assert stats.max_level == 24
+    rew_lv25 = stats.update_level(25, env_id=0, badges=0, in_battle=True, has_parcel=False, party_size=4)
+    assert rew_lv25 == CFG.levelup_weight
+
+    # 2. Fadiga por max_mon_level=9 mantem 1.0x ate a 4a batalha mesmo com soma=24 >= 14
+    stats.current_battle_map = (3, 19)
+    stats.map_battles[(3, 19)] = 3
+    assert stats.current_battle_fatigue(has_parcel=False, party_level=24, badges=0, max_mon_level=9) == 1.0
+
+    # 3. Cura total no Centro Pokemon (5,4) apos lead < 55% (mesmo party_hp_pct >= 70%) paga proporcao + center_full_heal_bonus
+    heal_stats = EpisodeStats()
+    heal_stats.reset({
+        "map_bank": 5, "map_id": 4,
+        "p1_lvl": 9, "p1_hp": 12, "p1_maxhp": 30,   # lead=40% (<55%)
+        "p2_lvl": 5, "p2_hp": 20, "p2_maxhp": 20,   # total=32/50 = 64% (ou 42/60 = 70%)
+        "p3_lvl": 4, "p3_hp": 10, "p3_maxhp": 10,
+    })
+    # total=42/60 = 70% (>= 0.70), mas lead=40% (< 55%) aciona cura no Centro (5,4)
+    rew_center = heal_stats.update_heal_reward({
+        "map_bank": 5, "map_id": 4,
+        "p1_lvl": 9, "p1_hp": 30, "p1_maxhp": 30,
+        "p2_lvl": 5, "p2_hp": 20, "p2_maxhp": 20,
+        "p3_lvl": 4, "p3_hp": 10, "p3_maxhp": 10,
+    }, in_battle=False)
+    expected_center = (18.0 / 60.0) * CFG.heal_reward_scale + CFG.center_full_heal_bonus
+    assert abs(rew_center - expected_center) < 1e-6

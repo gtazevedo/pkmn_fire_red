@@ -769,10 +769,17 @@ def test_strategist_battle_tactical_orientation_modes():
     assert "Capture" in strat.current_goal.sub_goal or "Poke Ball" in strat.current_goal.sub_goal
     struct.pack_into("<H", ram, b1 + 0x28, 16)
 
-    # 4. Active HP < 50% with Potions (even though party total > 45%) -> phase='potion', tactical_signal=1.0
+    # 4. Active HP 41.7% (10/24) permanece 'fight' (0.0); abaixo de 38% (8/24 = 33.3%) com Pocao -> 'potion' (1.0)
     struct.pack_into("<HH", ram, p0 + 86, 10, 24)
     struct.pack_into("<H", ram, b0 + 0x28, 10)
-    info_bat_pot = {**info_bat, "p1_hp": 10}
+    info_bat_mid = {**info_bat, "p1_hp": 10}
+    strat.update(info_bat_mid, ram, True, 124)
+    assert np.isclose(strat.get_tactical_signal(), 0.0)
+    assert strat.current_goal.sub_goal == "Win active Pokemon battle"
+
+    struct.pack_into("<HH", ram, p0 + 86, 8, 24)
+    struct.pack_into("<H", ram, b0 + 0x28, 8)
+    info_bat_pot = {**info_bat, "p1_hp": 8}
     strat.update(info_bat_pot, ram, True, 124)
     assert np.isclose(strat.get_tactical_signal(), 1.0)
     assert "Potion" in strat.current_goal.sub_goal
@@ -909,4 +916,89 @@ def test_strategist_pokecenter_heal_routing_and_gary_individual_level_readiness(
     )
     assert np.isclose(bonus_fainted, adv.YES_NO_BONUS)
     assert np.isclose(adv.get_embedding()[1], adv.A_IDX / 5.0)
+    strat.close()
+
+
+def test_v32g_forest_no_false_retreat_center_x_alignment_and_anti_switch_hallucination(monkeypatch):
+    import struct
+    from src.reader import RamReader
+
+    enc32 = 0x11223344
+    ram = np.zeros(262144 + 0x6000, dtype=np.uint8)
+    sb1 = 0x025000
+    sb2 = 0x024000
+    struct.pack_into("<I", ram, 262144 + 0x5008, 0x02000000 | sb1)
+    struct.pack_into("<I", ram, 262144 + 0x500C, 0x02000000 | sb2)
+    struct.pack_into("<I", ram, sb2 + 0x0F20, enc32)
+    ram[sb1 + 0x0FE5] = 0x02  # Pokedex ativa
+    struct.pack_into("<HH", ram, sb1 + 0x0310, 13, 2 ^ (enc32 & 0xFFFF))  # 2 Potions
+
+    strat = Strategist(advisor=RamAdvisor(), async_mode=False)
+    strat._ollama_cooldown_until = 1e18
+
+    # 1. Viridian Forest (1,0): Lead Lv9 saudavel (25/28 = 89%) + 2 reservas fracos feridos (9/17, 4/13) -> NAO recua
+    forest_info = {
+        "map_bank": 1, "map_id": 0, "player_x": 29, "player_y": 62, "badges": 0,
+        "p1_lvl": 9, "p1_hp": 25, "p1_maxhp": 28,
+        "p2_lvl": 4, "p2_hp": 9, "p2_maxhp": 17,
+        "p3_lvl": 2, "p3_hp": 4, "p3_maxhp": 13,
+    }
+    ctx_forest = strat.build_context(forest_info, ram, in_battle=False, total_flags=125)
+    assert ctx_forest["needs_center_heal"] is False
+    g_forest = strat._heuristic_goal(ctx_forest)
+    assert (g_forest.target_map_bank, g_forest.target_map_id) == (15, 2)
+    assert g_forest.navigation_hint == "north"
+
+    # Mas se o lead cair para HP < 38% (ou 50% sem pocoes), passa a pedir cura
+    hurt_lead = {**forest_info, "p1_hp": 10}
+    assert strat.build_context(hurt_lead, ram, in_battle=False, total_flags=125)["needs_center_heal"] is True
+
+    # 2. Centro Pokemon (5,4): alinhamento horizontal ate o balcao da Nurse Joy (x=7, y=4)
+    g_left = strat._heuristic_goal(strat.build_context({**hurt_lead, "map_bank": 5, "map_id": 4, "player_x": 4, "player_y": 4}, ram, False, 125))
+    g_right = strat._heuristic_goal(strat.build_context({**hurt_lead, "map_bank": 5, "map_id": 4, "player_x": 10, "player_y": 4}, ram, False, 125))
+    g_ctr = strat._heuristic_goal(strat.build_context({**hurt_lead, "map_bank": 5, "map_id": 4, "player_x": 7, "player_y": 4}, ram, False, 125))
+    assert g_left.navigation_hint == "east"
+    assert g_right.navigation_hint == "west"
+    assert g_ctr.navigation_hint == "interact"
+
+    # Viridian City (3,1) no quadrante leste superior (x>=24, y<20) desvia a oeste para subir a Rota 2
+    g_vir_e = strat._heuristic_goal(strat.build_context({**forest_info, "map_bank": 3, "map_id": 1, "player_x": 32, "player_y": 15}, ram, False, 125))
+    g_vir_c = strat._heuristic_goal(strat.build_context({**forest_info, "map_bank": 3, "map_id": 1, "player_x": 20, "player_y": 15}, ram, False, 125))
+    assert (g_vir_e.target_map_bank, g_vir_e.target_map_id) == (3, 20) and g_vir_e.navigation_hint == "west"
+    assert (g_vir_c.target_map_bank, g_vir_c.target_map_id) == (3, 20) and g_vir_c.navigation_hint == "north"
+
+    # 3. Em batalha com 0 pocoes e ativo vivo (40% HP): LLM emitindo priority="heal", sub_goal="switch_to_backup" eh corrigido para fight
+    struct.pack_into("<HH", ram, sb1 + 0x0310, 0, 0)
+    b0 = RamReader._BATTLE_MONS_OFFSET
+    struct.pack_into("<H", ram, b0 + 0x28, 10)
+    struct.pack_into("<H", ram, b0 + 0x2C, 25)
+
+    class FakeResp:
+        def __init__(self, payload: bytes):
+            self._buf = io.BytesIO(payload)
+        def read(self):
+            return self._buf.read()
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(
+        "urllib.request.urlopen",
+        lambda req, timeout=None: FakeResp(
+            json.dumps({
+                "response": json.dumps({
+                    "sub_goal": "switch_to_backup",
+                    "target_map_bank": 3,
+                    "target_map_id": 41,
+                    "priority": "heal",
+                    "navigation_hint": "interact",
+                })
+            }).encode("utf-8")
+        ),
+    )
+    strat._ollama_cooldown_until = 0.0
+    strat.update({"map_bank": 3, "map_id": 41, "p1_lvl": 9, "p1_hp": 10, "p1_maxhp": 25}, ram, in_battle=True, total_flags=125)
+    assert strat.current_goal.priority == "explore"
+    assert strat.current_goal.sub_goal == "Win active Pokemon battle"
     strat.close()

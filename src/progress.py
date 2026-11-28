@@ -428,6 +428,7 @@ class EpisodeStats:
     total_healing_rew: float = 0.0
     party_size: int = 0
     last_fainted_count: int = 0
+    last_lead_hp_pct: float = 1.0
     max_event_sum: int = 0
 
     # [FIX 6] Sentinel para level baseline
@@ -471,6 +472,8 @@ class EpisodeStats:
             1 for i in range(1, 7)
             if info.get(f"p{i}_maxhp", 0) > 0 and info.get(f"p{i}_hp", 0) == 0
         )
+        p1_max = int(info.get("p1_maxhp", 0) or 0)
+        self.last_lead_hp_pct = (int(info.get("p1_hp", 0) or 0) / float(p1_max)) if p1_max > 0 else 1.0
         self.total_healing_rew = 0.0
         self.was_in_battle     = False
         self.last_badges       = RamReader.badges(info)
@@ -633,9 +636,11 @@ class EpisodeStats:
         has_parcel: bool = False,
         party_level: int = 99,
         badges: int = 0,
+        max_mon_level: Optional[int] = None,
     ) -> float:
         n = self.map_battles.get(self.current_battle_map, self.battles_fought)
         is_outdoor_route = bool(self.current_battle_map) and self.current_battle_map[0] == 3
+        eff_lvl = max_mon_level if (max_mon_level is not None and max_mon_level > 0) else party_level
         if is_outdoor_route:
             if has_parcel:
                 if n <= 1:
@@ -643,7 +648,7 @@ class EpisodeStats:
                 if n == 2:
                     return 0.2
                 return 0.05
-            if badges == 0 and 0 < party_level < 14:
+            if badges == 0 and 0 < eff_lvl < 14:
                 if n <= 4:
                     return 1.0
                 if n <= 6:
@@ -673,7 +678,8 @@ class EpisodeStats:
                        current_tile: tuple,
                        party_level: int,
                        has_parcel: bool = False,
-                       badges: int = 0) -> tuple:
+                       badges: int = 0,
+                       max_mon_level: Optional[int] = None) -> tuple:
         reward         = 0.0
         idle_pen       = 0.0
         vic_bonus      = 0.0
@@ -708,6 +714,7 @@ class EpisodeStats:
             has_parcel=has_parcel,
             party_level=party_level,
             badges=badges,
+            max_mon_level=max_mon_level,
         )
 
         if in_battle:
@@ -834,6 +841,7 @@ class EpisodeStats:
         badges: int = 0,
         in_battle: bool = False,
         has_parcel: bool = False,
+        party_size: int = 1,
     ) -> float:
         if current_level == 0:
             return 0.0
@@ -855,7 +863,11 @@ class EpisodeStats:
             self.max_level = current_level
             return 0.0
 
-        level_cap = CFG.max_rewarded_level_base + max(0, int(badges)) * CFG.max_rewarded_level_per_badge
+        b = max(0, int(badges))
+        ps = max(1, int(party_size))
+        level_cap = (
+            CFG.max_rewarded_level_base + b * CFG.max_rewarded_level_per_badge
+        ) + max(0, ps - 1) * (CFG.max_rewarded_level_per_extra_mon + b * 4)
         rewarded_delta = max(0, min(current_level, level_cap) - self.max_level)
         reward = rewarded_delta * CFG.levelup_weight
         if in_battle and has_parcel:
@@ -872,7 +884,7 @@ class EpisodeStats:
             return self.max_enemy_lvl_ever * CFG.max_op_level_reward_scale
         return 0.0
 
-    def update_heal_reward(self, info: dict) -> float:
+    def update_heal_reward(self, info: dict, in_battle: bool = False) -> float:
         cur_hp = RamReader.party_hp(info)
         cur_party_size = RamReader.party_size(info)
         max_hp = RamReader.party_max_hp(info)
@@ -880,23 +892,30 @@ class EpisodeStats:
             1 for i in range(1, 7)
             if info.get(f"p{i}_maxhp", 0) > 0 and info.get(f"p{i}_hp", 0) == 0
         )
+        p1_max = int(info.get("p1_maxhp", 0) or 0)
+        cur_lead_pct = (int(info.get("p1_hp", 0) or 0) / float(p1_max)) if p1_max > 0 else 1.0
         reward = 0.0
         had_low_hp = max_hp > 0 and (self.last_party_hp / max_hp) < CFG.heal_min_prior_hp_ratio
+        had_low_lead_hp = self.last_lead_hp_pct < 0.55
         revived_fainted = self.last_fainted_count > 0 and cur_fainted < self.last_fainted_count
 
-        # Only reward healing if party size hasn't changed and prior HP/fainted condition was genuinely low
+        # Only reward healing if party size hasn't changed and prior HP/lead/fainted condition was genuinely low
         if (
             cur_hp > self.last_party_hp
             and cur_party_size == self.party_size
             and self.last_party_hp > 0
             and max_hp > 0
-            and (had_low_hp or revived_fainted)
-            and (cur_hp - self.last_party_hp) >= max(3, int(max_hp * 0.15))
+            and (had_low_hp or had_low_lead_hp or revived_fainted)
+            and ((cur_hp - self.last_party_hp) >= max(3, int(max_hp * 0.15)) or revived_fainted)
         ):
             heal_pct = (cur_hp - self.last_party_hp) / max(1, max_hp)
             reward = heal_pct * CFG.heal_reward_scale
+            map_key = (RamReader.map_bank(info), RamReader.map_id(info))
+            if (not in_battle) and map_key in ((5, 4), (6, 1), (4, 0)) and cur_hp == max_hp and cur_fainted == 0:
+                reward += CFG.center_full_heal_bonus
             self.total_healing_rew += reward
 
+        self.last_lead_hp_pct = cur_lead_pct
         self.last_fainted_count = cur_fainted
         self.party_size = cur_party_size
         return reward

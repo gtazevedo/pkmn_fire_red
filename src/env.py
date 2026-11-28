@@ -100,6 +100,10 @@ class PokemonEnv(gym.Env):
         self._last_macro_info: Optional[dict] = None
         self._last_macro_frame: Optional[np.ndarray] = None
         self._battle_switch_cooldown: int = 0
+        self._battle_active_key: Optional[tuple[int, int]] = None
+        self._battle_active_hp_prev: int = 0
+        self._battle_voluntary_switches_no_dmg: int = 0
+        self._battle_dmg_at_last_switch: int = 0
         self._smart_flee_rewarded_since_heal: bool = False
         self._last_nav_hint: str = ""
 
@@ -311,8 +315,11 @@ class PokemonEnv(gym.Env):
             info = self._macro_step(None, hold=0, delay=10)
         return False
 
-    def _run_potion_macro(self, potion_slot: int = 0) -> None:
-        log.info(f"[Env {self.env_id}] Executing Potion Macro (slot={potion_slot})...")
+    def _run_potion_macro(self, potion_slot: int = 0, target_party_slot: int = 0) -> None:
+        log.info(
+            f"[Env {self.env_id}] Executing Potion Macro "
+            f"(slot={potion_slot}, target_party_slot={target_party_slot})..."
+        )
         if not self._open_battle_bag():
             return
         pots_before = RamReader.get_potions_count(self.env.get_ram())
@@ -341,7 +348,12 @@ class PokemonEnv(gym.Env):
         if _in_bag_or_party(int(info.get("gMain_callback2", 0) or 0)):
             self._macro_step(None, hold=0, delay=15)
 
-        # Aplica no Pokémon 1 (slot 0) e avança texto de cura ("HP was restored...") até sair do Party Menu
+        cb2_party = int(info.get("gMain_callback2", 0) or 0)
+        if 0 < target_party_slot <= 5 and (0x08110000 <= cb2_party <= 0x0812FFFF):
+            for _ in range(target_party_slot):
+                info = self._macro_step("DOWN", hold=5, delay=10)
+
+        # Aplica no Pokémon alvo e avança texto de cura ("HP was restored...") até sair do Party Menu
         for _ in range(6):
             cb2 = int(info.get("gMain_callback2", 0) or 0)
             if not _in_bag_or_party(cb2):
@@ -701,6 +713,10 @@ class PokemonEnv(gym.Env):
         self._last_script_lock        = False
         self._last_cb2                = int(info.get("gMain_callback2", 134571445) or 134571445)
         self._battle_switch_cooldown  = 0
+        self._battle_active_key       = None
+        self._battle_active_hp_prev   = 0
+        self._battle_voluntary_switches_no_dmg = 0
+        self._battle_dmg_at_last_switch = 0
         self._smart_flee_rewarded_since_heal = False
         self._last_nav_hint           = self._strategist.current_goal.navigation_hint
 
@@ -847,6 +863,10 @@ class PokemonEnv(gym.Env):
             self._battle_capture_attempts = 0
             self._battle_capture_cooldown = 0
             self._battle_switch_cooldown = 0
+            self._battle_active_key = None
+            self._battle_active_hp_prev = 0
+            self._battle_voluntary_switches_no_dmg = 0
+            self._battle_dmg_at_last_switch = 0
             self._last_battle_best_slot = 0
             self._last_battle_best_mult = 1.0
         else:
@@ -910,19 +930,23 @@ class PokemonEnv(gym.Env):
                 _in_battle_now
                 and not _in_scripted_tutorial
                 and potions > 0
-                and 0 < active_hp_t < active_max_t * 0.50
+                and 0 < active_hp_t < active_max_t * CFG.potion_trigger_hp_pct
                 and self._battle_potion_attempts < CFG.max_potion_macro_attempts_per_battle
                 and self._battle_potion_cooldown == 0
             ):
                 self._battle_potion_attempts += 1
                 self._battle_potion_cooldown = CFG.potion_macro_cooldown_steps
-                self._run_potion_macro(max(0, RamReader.get_potion_slot(ram_array)))
+                active_slot = RamReader.get_active_battle_party_slot(ram_array)
+                self._run_potion_macro(
+                    max(0, RamReader.get_potion_slot(ram_array)),
+                    target_party_slot=active_slot,
+                )
                 ram_after = self.env.get_ram()
                 RamReader.enrich_info_from_ram(info, ram_after)
                 potions_after = RamReader.get_potions_count(ram_after)
                 hp_after = RamReader.party_hp(info)
                 if potions_after < potions or hp_after > cur_hp:
-                    macro_reward += 100.0
+                    macro_reward += CFG.potion_macro_bonus
                     log.info(f"[Env {self.env_id}] TACTICAL MACRO SUCCESS: Potion Triggered! ({cur_hp}->{hp_after} HP)")
                 else:
                     macro_reward += CFG.wasted_macro_penalty
@@ -934,7 +958,7 @@ class PokemonEnv(gym.Env):
                 and balls > 0
                 and 0 < e_hp_t
                 and enemy_hp_pct_t < 0.55
-                and party_sz_now < 6
+                and party_sz_now < min(6, 4 + RamReader.badges(info))
                 and e_mon_t["species"] > 0
                 and e_mon_t["species"] not in party_sp_now
                 and self._battle_capture_attempts < CFG.max_capture_macro_attempts_per_battle
@@ -1068,7 +1092,7 @@ class PokemonEnv(gym.Env):
         op_lvl_bonus = self._stats.update_max_op_level(info)
         step_reward += self._rewards.add("op_lvl", op_lvl_bonus)
         
-        heal_bonus = self._stats.update_heal_reward(info)
+        heal_bonus = self._stats.update_heal_reward(info, in_battle=_in_battle_now)
         step_reward += self._rewards.add("heal", heal_bonus)
         if heal_bonus > 0.0:
             log.info(
@@ -1311,6 +1335,7 @@ class PokemonEnv(gym.Env):
         was_in_battle_before = bool(getattr(self._stats, "was_in_battle", False))
         prev_last_enemy_hp = self._stats.last_enemy_hp
 
+        max_mon_lvl_now = RamReader.max_party_mon_level(info)
         dmg_reward, idle_pen, vic_bonus, is_new_battle, whiteout_pen, farm_terminate = self._stats.update_battle(
             _in_battle_now,
             RamReader.enemy_hp(info),
@@ -1323,8 +1348,29 @@ class PokemonEnv(gym.Env):
             party_level=RamReader.party_level(info),
             has_parcel=has_parcel_now,
             badges=RamReader.badges(info),
+            max_mon_level=max_mon_lvl_now,
         )
         step_reward += self._rewards.add("damage", dmg_reward)
+
+        if _in_battle_now and ram_array is not None:
+            p_mon_sw = RamReader.get_battle_mon(ram_array, 0)
+            if p_mon_sw["max_hp"] > 0:
+                if self._stats.current_battle_damage > getattr(self, "_battle_dmg_at_last_switch", 0):
+                    self._battle_voluntary_switches_no_dmg = 0
+                cur_active_key = (RamReader.get_active_battle_party_slot(ram_array), int(p_mon_sw["species"]))
+                prev_key = getattr(self, "_battle_active_key", None)
+                prev_hp = int(getattr(self, "_battle_active_hp_prev", 0))
+                if prev_key is not None and cur_active_key != prev_key and prev_hp > 0 and p_mon_sw["hp"] > 0:
+                    self._battle_voluntary_switches_no_dmg = getattr(self, "_battle_voluntary_switches_no_dmg", 0) + 1
+                    self._battle_dmg_at_last_switch = self._stats.current_battle_damage
+                    if self._battle_voluntary_switches_no_dmg >= 2:
+                        step_reward += self._rewards.add("idle_pen", CFG.voluntary_switch_spam_penalty)
+                        log.info(
+                            f"[Env {self.env_id}] Voluntary switch spam! {CFG.voluntary_switch_spam_penalty:.1f} "
+                            f"(switches_no_dmg={self._battle_voluntary_switches_no_dmg})"
+                        )
+                self._battle_active_key = cur_active_key
+                self._battle_active_hp_prev = int(p_mon_sw["hp"])
 
         if idle_pen != 0.0:
             step_reward += self._rewards.add("idle_pen", idle_pen)
@@ -1360,16 +1406,20 @@ class PokemonEnv(gym.Env):
                     )
                 cur_hp = RamReader.party_hp(info)
                 max_hp = RamReader.party_max_hp(info)
+                p1_hp = int(info.get("p1_hp", cur_hp) or 0)
+                p1_max = max(int(info.get("p1_maxhp", max_hp) or 0), 1)
+                lead_pct = p1_hp / float(p1_max)
                 if (
                     not RamReader.is_trainer_battle(ram_array)
                     and RamReader.get_potions_count(ram_array) == 0
                     and max_hp > 0
-                    and (cur_hp / max_hp) < 0.35
+                    and lead_pct < 0.35
+                    and (cur_hp / max_hp) < 0.45
                 ):
                     step_reward += self._rewards.add("idle_pen", CFG.low_hp_battle_penalty)
                     log.info(
                         f"[Env {self.env_id}] LOW-HP WILD BATTLE PENALTY {CFG.low_hp_battle_penalty:.1f} "
-                        f"(hp={cur_hp}/{max_hp})"
+                        f"(hp={cur_hp}/{max_hp}, lead={p1_hp}/{p1_max})"
                     )
 
         # [FIX v14-B] First Strike Reward (com fadiga por mapa)
@@ -1378,6 +1428,7 @@ class PokemonEnv(gym.Env):
                 has_parcel=has_parcel_now,
                 party_level=RamReader.party_level(info),
                 badges=RamReader.badges(info),
+                max_mon_level=max_mon_lvl_now,
             )
             if _in_battle_now
             else 1.0
@@ -1479,6 +1530,7 @@ class PokemonEnv(gym.Env):
                 badges=RamReader.badges(info),
                 in_battle=_in_battle_now,
                 has_parcel=has_parcel_now,
+                party_size=cur_party_sz_now,
             ),
         )
 

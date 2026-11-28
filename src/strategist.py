@@ -180,6 +180,7 @@ class Strategist:
             return {
                 "party_size": RamReader.party_size(info),
                 "max_mon_level": party_level,
+                "max_alive_level": party_level if party_hp > 0 else 0,
                 "lead_level": party_level,
                 "lead_hp_pct": round(party_hp_pct, 3),
                 "fainted_count": 0,
@@ -190,6 +191,7 @@ class Strategist:
         return {
             "party_size": len(slots),
             "max_mon_level": max(int(s["level"]) for s in slots),
+            "max_alive_level": max((int(s["level"]) for s in slots if int(s["hp"]) > 0), default=0),
             "lead_level": int(lead["level"]),
             "lead_hp_pct": lead_hp_pct,
             "fainted_count": sum(1 for s in slots if int(s["hp"]) <= 0),
@@ -207,6 +209,9 @@ class Strategist:
         fainted_count: int,
         injured_count: int,
         has_parcel: bool,
+        potions: int = 0,
+        max_mon_level: int = 0,
+        max_alive_level: int = 0,
     ) -> bool:
         if party_hp <= 0 or party_size <= 0:
             return False
@@ -216,11 +221,16 @@ class Strategist:
             return party_hp_pct < 0.60 or fainted_count >= 1
         if has_parcel:
             return party_hp_pct < 0.35 or fainted_count >= 1
+        if (map_bank, map_id) in ((3, 1), (3, 2)):
+            return party_hp_pct < 0.60 or lead_hp_pct < 0.55 or fainted_count >= 1
+        ace_fainted = (fainted_count >= 1 and max_mon_level > 0 and max_alive_level < max_mon_level)
         return (
-            party_hp_pct < 0.55
-            or fainted_count >= 1
-            or lead_hp_pct < 0.45
-            or (party_size >= 2 and injured_count >= 2)
+            party_hp_pct < 0.45
+            or lead_hp_pct < 0.38
+            or (lead_hp_pct < 0.50 and potions == 0)
+            or fainted_count >= 2
+            or ace_fainted
+            or (fainted_count >= 1 and lead_hp_pct < 0.65)
         )
 
     @staticmethod
@@ -231,7 +241,7 @@ class Strategist:
             party_hp_pct = float(context.get("party_hp_pct", 1.0))
             if context.get("active_fainted", False) and context.get("has_alive_backup", False):
                 return "switch", 1.0
-            if potions > 0 and 0.0 < active_hp_pct < 0.50:
+            if potions > 0 and 0.0 < active_hp_pct < CFG.potion_trigger_hp_pct:
                 return "potion", 1.0
             if context.get("can_capture", False):
                 return "capture", 1.0
@@ -330,6 +340,9 @@ class Strategist:
             fainted_count=int(pm["fainted_count"]),
             injured_count=int(pm["injured_count"]),
             has_parcel=has_parcel,
+            potions=potions,
+            max_mon_level=int(pm["max_mon_level"]),
+            max_alive_level=int(pm["max_alive_level"]),
         )
 
         return {
@@ -340,6 +353,7 @@ class Strategist:
             "party_level": party_level,
             "party_size": int(pm["party_size"]),
             "max_mon_level": int(pm["max_mon_level"]),
+            "max_alive_level": int(pm["max_alive_level"]),
             "lead_level": int(pm["lead_level"]),
             "lead_hp_pct": float(pm["lead_hp_pct"]),
             "fainted_count": int(pm["fainted_count"]),
@@ -393,8 +407,9 @@ class Strategist:
             "\"battle_gym\" only for Gym/Elite4; \"use_hm\" for HM obstacles; else \"explore\".\n"
             "- Center & Preparation: when needs_center_heal=True (e.g. multiple injured Pokemon, fainted party member, or low HP), route to ViridianCenter (5,4) or PewterCenter (6,1) and stay inside until HP >= 90% and fainted == 0 before exiting south.\n"
             "- Rival Gary (Route 22 has Pidgey Lv 9 + starter): do NOT fight Gary until max_mon_lvl >= 11, lead_lvl >= 10, fainted == 0, and hp_pct >= 0.75; otherwise train on Route 1/Route 2 or heal in Viridian first.\n"
-            "- Tactics: switch to alive backup on faint; use Potion when active_hp_pct < 0.50; throw Poke Ball if can_capture=True; "
+            "- Tactics: switch to alive backup ONLY when active_fainted=True; use Potion when active_hp_pct < 0.38; throw Poke Ball if can_capture=True; "
             "flee wild battle if active_hp_pct < 0.35 and potions == 0; buy Potions/Balls in Mart when low and money >= 300.\n"
+            "- Combat Rule: when in_battle=True and active_fainted=False and potions == 0 (and not fleeing), ALWAYS fight (priority=\"explore\" or \"battle_gym\"); NEVER suggest switching Pokemon or priority=\"heal\".\n"
             "- Keep target_map_bank and target_map_id aligned with Kanto maps or the baseline unless low HP or dialogue requires overriding.\n"
             "- Kanto maps (bank,id): Pallet=(3,0), RedHouse=(4,0), OakLab=(4,3), "
             "Route1=(3,19), Viridian=(3,1), ViridianMart=(5,3), ViridianCenter=(5,4), "
@@ -477,6 +492,22 @@ class Strategist:
                     target_map_id=mid,
                     priority="heal",
                     navigation_hint="north",
+                )
+            if 1 <= px < 7:
+                return StrategicGoal(
+                    sub_goal="Walk east to Nurse Joy counter in Pokemon Center to heal party",
+                    target_map_bank=bank,
+                    target_map_id=mid,
+                    priority="heal",
+                    navigation_hint="east",
+                )
+            if px > 7:
+                return StrategicGoal(
+                    sub_goal="Walk west to Nurse Joy counter in Pokemon Center to heal party",
+                    target_map_bank=bank,
+                    target_map_id=mid,
+                    priority="heal",
+                    navigation_hint="west",
                 )
             return StrategicGoal(
                 sub_goal="Talk to Nurse Joy to heal injured party",
@@ -905,12 +936,15 @@ class Strategist:
             and not has_parcel
             and max_mon_lvl < 11
         ):
+            px_v = int(context.get("player_x", 0))
+            py_v = int(context.get("player_y", 0))
+            vir_hint = "west" if (px_v >= 24 and 1 <= py_v < 20) else "north"
             return StrategicGoal(
                 sub_goal="Advance north to Route 2 to train lead Pokemon to Lv 11+ before Rival Gary / Pewter Gym",
                 target_map_bank=3,
                 target_map_id=20,
                 priority="explore",
-                navigation_hint="north",
+                navigation_hint=vir_hint,
             )
 
         if (bank, mid) == (3, 2) and context.get("badges", 0) == 0:
@@ -932,6 +966,11 @@ class Strategist:
 
         if (bank, mid) in KANTO_PROGRESSION_GRAPH:
             sub_goal, t_bank, t_id, prio, hint = KANTO_PROGRESSION_GRAPH[(bank, mid)]
+            if (bank, mid) == (3, 1):
+                px_v = int(context.get("player_x", 0))
+                py_v = int(context.get("player_y", 0))
+                if px_v >= 24 and 1 <= py_v < 20:
+                    hint = "west"
             return StrategicGoal(
                 sub_goal=sub_goal,
                 target_map_bank=t_bank,
@@ -996,7 +1035,9 @@ class Strategist:
         goal = self._call_ollama(prompt)
         if goal is not None:
             if fallback_goal is not None:
-                if goal.priority == "heal" and not needs_center_heal and hp_pct >= 0.65 and fallback_goal.priority != "heal":
+                if in_battle:
+                    goal.priority = fallback_goal.priority
+                elif goal.priority == "heal" and not needs_center_heal and hp_pct >= 0.65 and fallback_goal.priority != "heal":
                     goal.priority = fallback_goal.priority
 
                 goal_target = (goal.target_map_bank, goal.target_map_id)
@@ -1052,9 +1093,15 @@ class Strategist:
                 ):
                     goal.navigation_hint = fallback_goal.navigation_hint
 
+                sg_low = goal.sub_goal.strip().lower()
                 if (
-                    goal.sub_goal.strip().lower() in ("", "none", "explore", "heal", "battle_gym", "use_hm")
-                    or (in_battle and "choose pokemon" in goal.sub_goal.lower())
+                    sg_low in ("", "none", "explore", "heal", "battle_gym", "use_hm")
+                    or (in_battle and "choose pokemon" in sg_low)
+                    or (
+                        in_battle
+                        and fallback_goal.priority != "heal"
+                        and any(k in sg_low for k in ("choose", "switch", "backup", "potion", "heal", "flee", "rest"))
+                    )
                 ):
                     goal.sub_goal = fallback_goal.sub_goal
             goal.issued_on_map = issued_on_map
@@ -1090,6 +1137,7 @@ class Strategist:
         party_hp_pct_now = (party_hp_now / party_max_now) if party_max_now > 0 else 1.0
         has_parcel_now = RamReader.has_oaks_parcel(ram_array) if ram_array is not None else False
         pm_now = self._extract_party_metrics(info, ram_array)
+        potions_now = RamReader.get_potions_count(ram_array) if ram_array is not None else 0
         needs_heal_now = (
             not in_battle
             and self._compute_needs_center_heal(
@@ -1102,6 +1150,9 @@ class Strategist:
                 fainted_count=int(pm_now["fainted_count"]),
                 injured_count=int(pm_now["injured_count"]),
                 has_parcel=has_parcel_now,
+                potions=potions_now,
+                max_mon_level=int(pm_now["max_mon_level"]),
+                max_alive_level=int(pm_now["max_alive_level"]),
             )
         )
         if party_hp_now > 0 and party_hp_pct_now >= 0.90 and int(pm_now["fainted_count"]) == 0:

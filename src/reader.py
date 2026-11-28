@@ -402,6 +402,31 @@ class RamReader:
         return int(best["slot"])
 
     @classmethod
+    def get_active_battle_party_slot(cls, ram_array) -> int:
+        """Retorna o índice 0..5 em gPlayerParty correspondente ao Pokémon ativo em gBattleMons[0]."""
+        p_mon = cls.get_battle_mon(ram_array, 0)
+        slots = cls.get_party_slots(ram_array)
+        if p_mon["max_hp"] <= 0 or not slots:
+            return 0
+        species_list = cls.get_party_species(ram_array)
+        for idx, s in enumerate(slots):
+            sp = species_list[idx] if idx < len(species_list) else 0
+            if (
+                sp == p_mon["species"]
+                and s["level"] == p_mon["level"]
+                and s["hp"] == p_mon["hp"]
+                and s["max_hp"] == p_mon["max_hp"]
+            ):
+                return int(s["slot"])
+        for idx, s in enumerate(slots):
+            sp = species_list[idx] if idx < len(species_list) else 0
+            if (sp == p_mon["species"] and s["level"] == p_mon["level"] and s["max_hp"] == p_mon["max_hp"]) or (
+                s["level"] == p_mon["level"] and s["hp"] == p_mon["hp"] and s["max_hp"] == p_mon["max_hp"]
+            ):
+                return int(s["slot"])
+        return 0
+
+    @classmethod
     def is_trainer_battle(cls, ram_array) -> bool:
         """Retorna True quando gBattleTypeFlags (0x02022B4C) indica batalha contra treinador."""
         if ram_array is None or len(ram_array) <= cls._BATTLE_TYPE_FLAGS_OFFSET + 3:
@@ -476,12 +501,13 @@ class RamReader:
         enemy_hp_pct = max(0.0, min(1.0, e_hp / float(e_max)))
         party_species = set(cls.get_party_species(ram_array))
         party_sz = cls.party_size(info)
+        max_early_party = min(6, 4 + cls.badges(info))
         can_capture = (
             is_wild
             and balls > 0
             and 0 < e_hp
             and enemy_hp_pct < 0.55
-            and party_sz < 6
+            and party_sz < max_early_party
             and e_mon["species"] > 0
             and e_mon["species"] not in party_species
         )
@@ -579,6 +605,12 @@ class RamReader:
     def party_level(cls, info: dict) -> int:
         total = sum(info.get(f"p{i}_lvl", 0) for i in range(1, 7))
         return cls._clamp(total, 0, CFG.max_party_level_sum)
+
+    @classmethod
+    def max_party_mon_level(cls, info: dict) -> int:
+        """Retorna o maior nível individual entre os slots 1..6 da equipe (fallback party_level)."""
+        max_lvl = max((int(info.get(f"p{i}_lvl", 0) or 0) for i in range(1, 7)), default=0)
+        return max_lvl if max_lvl > 0 else cls.party_level(info)
 
     @classmethod
     def party_hp(cls, info: dict) -> int:
