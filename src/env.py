@@ -349,8 +349,10 @@ class PokemonEnv(gym.Env):
             self._macro_step(None, hold=0, delay=15)
 
         cb2_party = int(info.get("gMain_callback2", 0) or 0)
-        if 0 < target_party_slot <= 5 and (0x08110000 <= cb2_party <= 0x0812FFFF):
-            for _ in range(target_party_slot):
+        if 0x08110000 <= cb2_party <= 0x0812FFFF:
+            # FireRed reorders gPlayerParty inside battle Party Menu so the active battle mon sits at slot 0.
+            live_slot = RamReader.get_active_battle_party_slot(self.env.get_ram())
+            for _ in range(max(0, min(live_slot, 5))):
                 info = self._macro_step("DOWN", hold=5, delay=10)
 
         # Aplica no Pokémon alvo e avança texto de cura ("HP was restored...") até sair do Party Menu
@@ -1352,7 +1354,7 @@ class PokemonEnv(gym.Env):
         )
         step_reward += self._rewards.add("damage", dmg_reward)
 
-        if _in_battle_now and ram_array is not None:
+        if _in_battle_now and _cb2 == 0x08011101 and ram_array is not None:
             p_mon_sw = RamReader.get_battle_mon(ram_array, 0)
             if p_mon_sw["max_hp"] > 0:
                 if self._stats.current_battle_damage > getattr(self, "_battle_dmg_at_last_switch", 0):

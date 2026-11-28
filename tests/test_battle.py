@@ -693,10 +693,11 @@ def test_v32g_active_slot_badge_capture_cap_and_voluntary_switch_spam(tmp_path):
     env._battle_dmg_at_last_switch = 0
     env._smart_flee_rewarded_since_heal = False
 
+    cb2_sw = {"v": 0x08011101}
     env._run_action = lambda act: (
         np.zeros((160, 240, 3), dtype=np.uint8),
         np.zeros((84, 84, 1), dtype=np.uint8),
-        {**info_0b, "map_bank": 3, "map_id": 19, "e1_lvl": 3, "e1_hp": 4, "e1_maxhp": 16},
+        {**info_0b, "gMain_callback2": cb2_sw["v"], "map_bank": 3, "map_id": 19, "e1_lvl": 3, "e1_hp": 4, "e1_maxhp": 16},
     )
 
     # 1a troca voluntaria: Mankey(3, 56) -> Pidgey(1, 16) vivo -> 0.0
@@ -714,3 +715,23 @@ def test_v32g_active_slot_badge_capture_cap_and_voluntary_switch_spam(tmp_path):
     struct.pack_into("<H", ram, b0 + 0x2C, 14)
     _, r_sw2, _, _, _ = env.step(ActionSpace.NAMES.index("A"))
     assert np.isclose(r_sw2, CFG.voluntary_switch_spam_penalty)
+
+    # Entrar no Party Menu (0x0811EBA1) com gPlayerParty reordenado (Rattata no slot 0) e voltar ao battle (0x08011101)
+    # NAO pode gerar falso positivo de switch spam
+    cb2_sw["v"] = 0x0811EBA1
+    for idx, (sp, lvl, hp, mhp) in enumerate([(19, 4, 14, 14), (16, 5, 16, 16), (1, 9, 25, 28), (56, 6, 19, 19)]):
+        pb = p_base + idx * RamReader._MON_STRUCT_SIZE
+        struct.pack_into("<H", ram, pb + 32, sp ^ k16)
+        ram[pb + 84] = lvl
+        struct.pack_into("<HH", ram, pb + 86, hp, mhp)
+    _, r_menu, _, _, _ = env.step(ActionSpace.NAMES.index("B"))
+    assert np.isclose(r_menu, 0.0)
+
+    cb2_sw["v"] = 0x08011101
+    for idx, (sp, lvl, hp, mhp) in enumerate(party_specs):
+        pb = p_base + idx * RamReader._MON_STRUCT_SIZE
+        struct.pack_into("<H", ram, pb + 32, sp ^ k16)
+        ram[pb + 84] = lvl
+        struct.pack_into("<HH", ram, pb + 86, hp, mhp)
+    _, r_back, _, _, _ = env.step(ActionSpace.NAMES.index("B"))
+    assert np.isclose(r_back, 0.0)
