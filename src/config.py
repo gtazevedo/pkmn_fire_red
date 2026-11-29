@@ -239,8 +239,9 @@ class Config:
     stuck_threshold:      int   = 150
     stuck_penalty:        float = -0.08
 
-    # Bússola direcional alinhada ao sub-objetivo N/S/L/O
-    north_bonus_per_tile: float = 1.0
+    # Bússola direcional alinhada ao sub-objetivo N/S/L/O (monotônica e limitada por mapa)
+    north_bonus_per_tile:       float = 1.0
+    max_compass_reward_per_map: float = 40.0
 
     # [FIX v17] Incentivos positivos para sair da casa (substitui v16 punições)
     # Cap diferenciado: mapas interiores (bank=4) esgotam rápido, exterior equilibrado

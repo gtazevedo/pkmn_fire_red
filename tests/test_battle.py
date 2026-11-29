@@ -735,3 +735,185 @@ def test_v32g_active_slot_badge_capture_cap_and_voluntary_switch_spam(tmp_path):
         struct.pack_into("<HH", ram, pb + 86, hp, mhp)
     _, r_back, _, _, _ = env.step(ActionSpace.NAMES.index("B"))
     assert np.isclose(r_back, 0.0)
+
+
+def test_compass_anti_border_bounce_and_hint_flip_exploit(tmp_path):
+    """Bloqueia exploit de bussola/milestone ao cruzar bordas (3,1)<->(3,41) ou alternar nav_hint."""
+    from src.advisor import RamAdvisor
+    from src.config import CFG, ActionSpace
+    from src.env import PokemonEnv
+    from src.progress import EpisodeStats, ProgressManager, RewardAccumulator
+    from src.strategist import Strategist
+    from src.vision import VisionEngine
+
+    ram = _make_full_ram()
+    sb1 = 0x025560
+    struct.pack_into("<iiI", ram, 262144 + 0x5040, 24, 24, 0x02031000)
+    struct.pack_into("<hh", ram, sb1, 10, 30)  # coord iniciais
+    p_base = RamReader._PLAYER_PARTY_OFFSET
+    k16 = 0
+    struct.pack_into("<H", ram, p_base + 32, 1 ^ k16)  # Bulbasaur
+    ram[p_base + 84] = 9
+    struct.pack_into("<HH", ram, p_base + 86, 28, 28)
+
+    class StubRetroEnv:
+        def get_ram(self):
+            return ram
+
+    state = {"bank": 3, "mid": 19, "x": 10, "y": 30}
+
+    def _set_pos(bank: int, mid: int, x: int, y: int) -> None:
+        state["bank"] = bank
+        state["mid"] = mid
+        state["x"] = x
+        state["y"] = y
+        struct.pack_into("<hh", ram, sb1, x, y)
+
+    env = PokemonEnv.__new__(PokemonEnv)
+    env.env_id = 0
+    env._fixed_state_file = None
+    env._enable_stochasticity = False
+    env.env = StubRetroEnv()
+    env._total_steps_ref = [3_000_000]
+    env._cached_total_steps = 3_000_000
+    env._stats = EpisodeStats()
+    init_info = {
+        "map_bank": 3, "map_id": 19, "player_x": 10, "player_y": 30,
+        "p1_lvl": 9, "p1_hp": 28, "p1_maxhp": 28, "gMain_callback2": 134571445,
+    }
+    env._stats.reset(init_info, ram_array=ram)
+    env._rewards = RewardAccumulator()
+    env._advisor = RamAdvisor()
+    env._strategist = Strategist(advisor=env._advisor, async_mode=False)
+    env._strategist._ollama_cooldown_until = 1e18
+    env._strategist.update = lambda *a, **kw: 0.0
+    env._progress = ProgressManager(progress_dir=str(tmp_path), state_file="/tmp/Start.state.gz")
+    env._vision = VisionEngine()
+    env._episode_num = 1
+    env._farm_ratio_threshold = 0.90
+    env._map_history = []
+    env._last_map_transition_step = 0
+    env._stairs_loop_count = 0
+    env._explore_reward_per_map = {}
+    env._prev_map_key = (3, 19)
+    env._compass_bounds_per_map = {(3, 19): {"x_min": 10, "x_max": 10, "y_min": 30, "y_max": 30}}
+    env._compass_reward_per_map = {}
+    env._ever_left_interior = True
+    env._steps_interior_only = 0
+    env._battle_screenshot_saved = True
+    env._had_parcel_in_ep = False
+    env._had_teachy_tv_in_ep = False
+    env._parcel_delivered_in_ep = False
+    env._battle_potion_attempts = 0
+    env._battle_potion_cooldown = 0
+    env._battle_capture_attempts = 0
+    env._battle_capture_cooldown = 0
+    env._episode_tm_attempts = 0
+    env._mart_buy_rewarded_in_ep = False
+    env._mart_buy_attempts = 0
+    env._owned_species_in_ep = {1}
+    env._prev_party_size_in_ep = 1
+    env._last_battle_best_slot = 0
+    env._last_battle_best_mult = 1.0
+    env._last_was_trainer_battle = False
+    env._battle_captured_this_battle = False
+    env._last_overworld_tile = ()
+    env._pending_event_save_flags = 0
+    env._steps_in_current_map = 0
+    env._last_overworld_move_action = None
+    env._last_script_lock = False
+    env._last_cb2 = 134571445
+    env._battle_switch_cooldown = 0
+    env._battle_active_key = None
+    env._battle_active_hp_prev = 0
+    env._battle_voluntary_switches_no_dmg = 0
+    env._battle_dmg_at_last_switch = 0
+    env._smart_flee_rewarded_since_heal = False
+    env._last_nav_hint = "north"
+
+    env._run_action = lambda act: (
+        np.zeros((160, 240, 3), dtype=np.uint8),
+        np.zeros((84, 84, 1), dtype=np.uint8),
+        {
+            "map_bank": state["bank"], "map_id": state["mid"],
+            "player_x": state["x"], "player_y": state["y"],
+            "gMain_callback2": 134571445, "in_battle": 0, "script_lock": 0,
+            "p1_lvl": 9, "p1_hp": 28, "p1_maxhp": 28,
+        },
+    )
+
+    # 1) Progresso genuino para o norte em (3, 19) paga +1.0/tile
+    env._strategist._current_goal.navigation_hint = "north"
+    m0 = env._rewards.milestone
+    _set_pos(3, 19, 10, 29)
+    env.step(ActionSpace.NAMES.index("UP"))
+    assert np.isclose(env._rewards.milestone - m0, 1.0)
+
+    # Voltar para tile ja visitado e oscilar nav_hint N/S nao paga mais nada
+    _set_pos(3, 19, 10, 30)
+    env._strategist._current_goal.navigation_hint = "south"
+    m1 = env._rewards.milestone
+    env.step(ActionSpace.NAMES.index("DOWN"))
+    env._strategist._current_goal.navigation_hint = "north"
+    _set_pos(3, 19, 10, 29)
+    env.step(ActionSpace.NAMES.index("UP"))
+    assert np.isclose(env._rewards.milestone - m1, 0.0)
+
+    # 2) Entrar em Viridian (3, 1) x=0 -> Route 22 (3, 41) x=39 e ficar oscilando na borda (com hint fixo ou alternando)
+    _set_pos(3, 1, 2, 18)
+    env._strategist._current_goal.navigation_hint = "west"
+    env.step(ActionSpace.NAMES.index("LEFT"))
+    _set_pos(3, 1, 1, 18)
+    env.step(ActionSpace.NAMES.index("LEFT"))
+    _set_pos(3, 1, 0, 18)
+    env.step(ActionSpace.NAMES.index("LEFT"))
+
+    _set_pos(3, 41, 39, 9)
+    env.step(ActionSpace.NAMES.index("LEFT"))
+    _set_pos(3, 41, 38, 9)
+    env.step(ActionSpace.NAMES.index("LEFT"))
+
+    # Loop repetido (3,1) x=0 <-> (3,41) x=39 com hint constante e depois alternando east<->west
+    m_loop_start = env._rewards.milestone
+    for cycle in range(15):
+        _set_pos(3, 1, 0, 18)
+        env._strategist._current_goal.navigation_hint = "east" if cycle % 2 else "west"
+        env.step(ActionSpace.NAMES.index("RIGHT"))
+        _set_pos(3, 1, 1, 18)
+        env.step(ActionSpace.NAMES.index("RIGHT"))
+        _set_pos(3, 1, 0, 18)
+        env.step(ActionSpace.NAMES.index("LEFT"))
+        _set_pos(3, 41, 39, 9)
+        env._strategist._current_goal.navigation_hint = "west" if cycle % 2 else "east"
+        env.step(ActionSpace.NAMES.index("LEFT"))
+        _set_pos(3, 41, 38, 9)
+        env.step(ActionSpace.NAMES.index("LEFT"))
+    assert np.isclose(env._rewards.milestone - m_loop_start, 0.0)
+
+    # 3) Teto por mapa (40.0) + clamp delta <= 3 + reset limpo na Oak's Parcel
+    env._strategist._current_goal.navigation_hint = "west"
+    _set_pos(3, 41, 30, 9)  # salto artificial de 8 tiles (clamped em 3)
+    m_jump = env._rewards.milestone
+    env.step(ActionSpace.NAMES.index("LEFT"))
+    assert np.isclose(env._rewards.milestone - m_jump, 3.0)
+
+    for nx in range(29, -1, -1):
+        _set_pos(3, 41, nx, 9)
+        env.step(ActionSpace.NAMES.index("LEFT"))
+    assert env._compass_reward_per_map[(3, 41)] <= CFG.max_compass_reward_per_map + 1e-6
+
+    # Simula coleta da Oak's Parcel: limpa _compass_bounds_per_map e _compass_reward_per_map
+    struct.pack_into("<HH", ram, sb1 + 0x03B8, 349, 1)
+    env._stats.steps_in_battle = 0
+    _set_pos(3, 41, 29, 9)
+    env.step(ActionSpace.NAMES.index("LEFT"))
+    assert env._had_parcel_in_ep is True
+    assert env._compass_reward_per_map == {}
+    assert env._compass_bounds_per_map == {
+        (3, 41): {"x_min": 29, "x_max": 29, "y_min": 9, "y_max": 9}
+    }
+    _set_pos(3, 41, 28, 9)
+    env._strategist._current_goal.navigation_hint = "west"
+    m_after_parcel = env._rewards.milestone
+    env.step(ActionSpace.NAMES.index("LEFT"))
+    assert env._rewards.milestone > m_after_parcel

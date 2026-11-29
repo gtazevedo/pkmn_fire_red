@@ -70,8 +70,10 @@ class PokemonEnv(gym.Env):
         self._map_history = []
         self._last_map_transition_step = 0
 
-        # [FIX v17] Rastreamento de incentivos positivos
+        # [FIX v17 / v32h] Rastreamento de incentivos positivos e bússola anti-exploit por mapa
         self._explore_reward_per_map: dict = {}   # cap diferenciado por mapa
+        self._compass_bounds_per_map: dict[tuple[int, int], dict[str, int]] = {}
+        self._compass_reward_per_map: dict[tuple[int, int], float] = {}
         self._prev_map_key: tuple = ()            # para detectar transições
         self._ever_left_interior: bool = False    # para early termination interior-only
         self._steps_interior_only: int = 0        # contador de steps só em bank=4
@@ -704,9 +706,15 @@ class PokemonEnv(gym.Env):
         self._last_map_transition_step = 0
         self._stairs_loop_count = 0
 
-        # [FIX v17] Reset incentivos positivos
+        # [FIX v17 / v32h] Reset incentivos positivos e bússola direcional por mapa
+        init_x = RamReader.coord(info, "player_x")
+        init_y = RamReader.coord(info, "player_y")
         self._explore_reward_per_map  = {}
         self._prev_map_key            = (RamReader.map_bank(info), RamReader.map_id(info))
+        self._compass_bounds_per_map  = {
+            self._prev_map_key: {"x_min": init_x, "x_max": init_x, "y_min": init_y, "y_max": init_y}
+        }
+        self._compass_reward_per_map  = {}
         self._ever_left_interior      = False
         self._steps_interior_only     = 0
         self._pending_event_save_flags = 0
@@ -1119,7 +1127,8 @@ class PokemonEnv(gym.Env):
         tile     = (map_bank, map_id, x, y)
         map_key  = (map_bank, map_id)
 
-        if map_key != self._prev_map_key:
+        map_changed = (map_key != self._prev_map_key)
+        if map_changed:
             self._steps_in_current_map = 0
             self._prev_map_key = map_key
         elif not _in_battle_now:
@@ -1151,6 +1160,10 @@ class PokemonEnv(gym.Env):
             self._had_parcel_in_ep = True
             step_reward += self._rewards.add("milestone", CFG.parcel_pickup_bonus)
             self._explore_reward_per_map.clear()
+            if hasattr(self, "_compass_bounds_per_map"):
+                self._compass_bounds_per_map.clear()
+            if hasattr(self, "_compass_reward_per_map"):
+                self._compass_reward_per_map.clear()
             self._stats.tile_visits.clear()
             self._stats.map_visits = {map_key}
             self._stats.x_min_episode = x
@@ -1265,11 +1278,6 @@ class PokemonEnv(gym.Env):
                 if self._stats.steps >= 2:
                     map_disc_bonus = CFG.new_map_bonus_route if map_bank == 3 else CFG.new_map_bonus
                     step_reward += self._rewards.add("map_disc", map_disc_bonus)
-                # Reset directional bounds on map transition so entering a map doesn't give a free bonus
-                self._stats.x_min_episode = x
-                self._stats.x_max_episode = x
-                self._stats.y_min_episode = y
-                self._stats.y_max_episode = y
 
             if is_clean_overworld_save_frame and self._steps_in_current_map >= 2:
                 self._progress.check_and_save_map_milestone(
@@ -1281,38 +1289,58 @@ class PokemonEnv(gym.Env):
                     has_pokedex=has_pokedex_now,
                 )
 
+            if not hasattr(self, "_compass_bounds_per_map"):
+                self._compass_bounds_per_map = {}
+            if not hasattr(self, "_compass_reward_per_map"):
+                self._compass_reward_per_map = {}
+
+            bounds = self._compass_bounds_per_map.get(map_key)
+            if bounds is None:
+                bounds = {"x_min": x, "x_max": x, "y_min": y, "y_max": y}
+                self._compass_bounds_per_map[map_key] = bounds
+            elif map_changed:
+                # Absorbe coordenadas de entrada de warp/borda sem pagar delta falso.
+                bounds["x_min"] = min(bounds["x_min"], x)
+                bounds["x_max"] = max(bounds["x_max"], x)
+                bounds["y_min"] = min(bounds["y_min"], y)
+                bounds["y_max"] = max(bounds["y_max"], y)
+
             nav_hint = self._strategist.current_goal.navigation_hint
-            if nav_hint != getattr(self, "_last_nav_hint", nav_hint):
-                self._stats.x_min_episode = x
-                self._stats.x_max_episode = x
-                self._stats.y_min_episode = y
-                self._stats.y_max_episode = y
             self._last_nav_hint = nav_hint
-            if nav_hint == "south" and y > self._stats.y_max_episode:
-                delta = y - self._stats.y_max_episode
-                self._stats.y_max_episode = y
-                dir_r = delta * CFG.north_bonus_per_tile
-                step_reward += self._rewards.add("milestone", dir_r)
-                log.debug(f"[Env {self.env_id}] South return progress! y={y} (+{dir_r:.1f})")
-            elif nav_hint == "east" and x > self._stats.x_max_episode:
-                delta = x - self._stats.x_max_episode
-                self._stats.x_max_episode = x
-                dir_r = delta * CFG.north_bonus_per_tile
-                step_reward += self._rewards.add("milestone", dir_r)
-                log.debug(f"[Env {self.env_id}] East progress! x={x} (+{dir_r:.1f})")
-            elif nav_hint == "west" and x < self._stats.x_min_episode:
-                delta = self._stats.x_min_episode - x
-                self._stats.x_min_episode = x
-                dir_r = delta * CFG.north_bonus_per_tile
-                step_reward += self._rewards.add("milestone", dir_r)
-                log.debug(f"[Env {self.env_id}] West progress! x={x} (+{dir_r:.1f})")
-            elif nav_hint == "north" and y < self._stats.y_min_episode:
-                # North bonus: y decresce ao ir para norte no FireRed
-                delta = self._stats.y_min_episode - y
-                self._stats.y_min_episode = y
-                dir_r = delta * CFG.north_bonus_per_tile
-                step_reward += self._rewards.add("milestone", dir_r)
-                log.debug(f"[Env {self.env_id}] North progress! y={y} (+{dir_r:.1f})")
+            if not map_changed and nav_hint in ("north", "south", "east", "west"):
+                delta = 0
+                if nav_hint == "south" and y > bounds["y_max"]:
+                    delta = y - bounds["y_max"]
+                    bounds["y_max"] = y
+                elif nav_hint == "east" and x > bounds["x_max"]:
+                    delta = x - bounds["x_max"]
+                    bounds["x_max"] = x
+                elif nav_hint == "west" and x < bounds["x_min"]:
+                    delta = bounds["x_min"] - x
+                    bounds["x_min"] = x
+                elif nav_hint == "north" and y < bounds["y_min"]:
+                    # North bonus: y decresce ao ir para norte no FireRed
+                    delta = bounds["y_min"] - y
+                    bounds["y_min"] = y
+
+                if delta > 0 and self._stats.tile_visits.get(tile, 0) == 1:
+                    earned_compass = self._compass_reward_per_map.get(map_key, 0.0)
+                    rem_compass = max(0.0, CFG.max_compass_reward_per_map - earned_compass)
+                    if rem_compass > 0.0:
+                        raw_dir_r = min(delta, 3) * CFG.north_bonus_per_tile
+                        dir_r = min(raw_dir_r, rem_compass)
+                        if dir_r > 0.0:
+                            self._compass_reward_per_map[map_key] = earned_compass + dir_r
+                            step_reward += self._rewards.add("milestone", dir_r)
+                            log.debug(
+                                f"[Env {self.env_id}] Compass {nav_hint} progress on {map_key}: "
+                                f"({x},{y}) (+{dir_r:.1f})"
+                            )
+
+            self._stats.x_min_episode = bounds["x_min"]
+            self._stats.x_max_episode = bounds["x_max"]
+            self._stats.y_min_episode = bounds["y_min"]
+            self._stats.y_max_episode = bounds["y_max"]
         else:
             is_new_map = False
             self._stats.steps_on_cur_tile = 0
