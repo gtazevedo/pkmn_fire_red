@@ -1078,3 +1078,161 @@ def test_v32i_pokecenter_heal_macro_and_frontier_backtrack_guard(tmp_path):
     _set_pos(15, 2, 7, 10)
     env.step(ActionSpace.NAMES.index("UP"))
     assert np.isclose(env._rewards.map_disc, CFG.frontier_advance_bonus)
+
+
+def test_v32j_pkmn_open_penalty_critical_wild_guard_and_smart_flee(tmp_path):
+    """Testa penalidade por abrir PKMN vivo, guarda anti-caca em HP critico sem pocoes e fuga tatica."""
+    from src.advisor import RamAdvisor
+    from src.config import CFG, ActionSpace
+    from src.env import PokemonEnv
+    from src.progress import EpisodeStats, ProgressManager, RewardAccumulator
+    from src.strategist import Strategist
+    from src.vision import VisionEngine
+
+    ram = _make_full_ram()
+    sb1 = 0x025560
+    sb2 = 0x024000
+    struct.pack_into("<I", ram, 262144 + 0x500C, 0x02000000 | sb2)
+    struct.pack_into("<iiI", ram, 262144 + 0x5040, 24, 24, 0x02031000)
+    struct.pack_into("<hh", ram, sb1, 20, 10)
+    p_base = RamReader._PLAYER_PARTY_OFFSET
+    # Slot 0: Bulbasaur 14/28 (50%), Slot 1: Pidgey desmaiado 0/17 -> total 14/45 = 31.1%, 0 pocoes
+    struct.pack_into("<H", ram, p_base + 32, 1)
+    ram[p_base + 84] = 9
+    struct.pack_into("<HH", ram, p_base + 86, 14, 28)
+    p1_off = p_base + RamReader._MON_STRUCT_SIZE
+    struct.pack_into("<H", ram, p1_off + 32, 16)
+    ram[p1_off + 84] = 4
+    struct.pack_into("<HH", ram, p1_off + 86, 0, 17)
+    struct.pack_into("<HH", ram, sb1 + 0x0430, 4, 5)  # 5 Poke Balls, 0 Potions
+    struct.pack_into("<I", ram, RamReader._BATTLE_TYPE_FLAGS_OFFSET, 0x04)  # wild battle
+
+    b0 = RamReader._BATTLE_MONS_OFFSET
+    b1 = b0 + RamReader._BATTLE_MON_SIZE
+    struct.pack_into("<H", ram, b0 + 0x00, 1)
+    struct.pack_into("<4H", ram, b0 + 0x0C, 33, 0, 0, 0)
+    ram[b0 + 0x24] = 25
+    struct.pack_into("<H", ram, b0 + 0x28, 14)
+    struct.pack_into("<H", ram, b0 + 0x2C, 28)
+    struct.pack_into("<H", ram, b1 + 0x00, 56)  # Mankey (especie nova)
+    struct.pack_into("<H", ram, b1 + 0x28, 4)
+    struct.pack_into("<H", ram, b1 + 0x2C, 16)
+
+    crit_info = {
+        "map_bank": 3, "map_id": 41, "player_x": 20, "player_y": 10,
+        "gMain_callback2": 0x08011101,
+        "p1_lvl": 9, "p1_hp": 14, "p1_maxhp": 28,
+        "p2_lvl": 4, "p2_hp": 0, "p2_maxhp": 17,
+        "e1_lvl": 4, "e1_hp": 4, "e1_maxhp": 16,
+    }
+    # 1. can_capture deve ser 0.0 em estado critico sem pocoes (bloqueia caca pós-Gary)
+    assert RamReader.get_battle_observation(ram, crit_info)[11] == 0.0
+
+    class StubRetroEnv:
+        def get_ram(self):
+            return ram
+
+    state = {"cb2": 134571445, "in_battle": 0, "e_hp": 0}
+    env = PokemonEnv.__new__(PokemonEnv)
+    env.env_id = 0
+    env._fixed_state_file = None
+    env._enable_stochasticity = False
+    env.env = StubRetroEnv()
+    env._total_steps_ref = [3_000_000]
+    env._cached_total_steps = 3_000_000
+    env._stats = EpisodeStats()
+    env._stats.reset({**crit_info, "gMain_callback2": 134571445}, ram_array=ram)
+    env._stats.max_enemy_lvl_ever = 4
+    env._rewards = RewardAccumulator()
+    env._advisor = RamAdvisor()
+    env._strategist = Strategist(advisor=env._advisor, async_mode=False)
+    env._strategist._ollama_cooldown_until = 1e18
+    env._strategist.update = lambda *a, **kw: 0.0
+    env._progress = ProgressManager(progress_dir=str(tmp_path), state_file="/tmp/Start.state.gz")
+    env._vision = VisionEngine()
+    env._episode_num = 1
+    env._farm_ratio_threshold = 0.90
+    env._map_history = []
+    env._last_map_transition_step = 0
+    env._stairs_loop_count = 0
+    env._explore_reward_per_map = {}
+    env._prev_map_key = (3, 41)
+    env._compass_bounds_per_map = {(3, 41): {"x_min": 20, "x_max": 20, "y_min": 10, "y_max": 10}}
+    env._compass_reward_per_map = {}
+    env._ever_left_interior = True
+    env._steps_interior_only = 0
+    env._battle_screenshot_saved = True
+    env._had_parcel_in_ep = False
+    env._had_teachy_tv_in_ep = False
+    env._parcel_delivered_in_ep = False
+    env._battle_potion_attempts = 0
+    env._battle_potion_cooldown = 0
+    env._battle_capture_attempts = 0
+    env._battle_capture_cooldown = 0
+    env._episode_tm_attempts = 0
+    env._mart_buy_rewarded_in_ep = False
+    env._mart_buy_attempts = 0
+    env._center_heal_macro_attempts = 0
+    env._spawn_map_rank = 0
+    env._frontier_advanced_maps = set()
+    env._owned_species_in_ep = {1, 16}
+    env._prev_party_size_in_ep = 2
+    env._last_battle_best_slot = 0
+    env._last_battle_best_mult = 1.0
+    env._last_was_trainer_battle = False
+    env._battle_captured_this_battle = False
+    env._last_overworld_tile = ()
+    env._pending_event_save_flags = 0
+    env._steps_in_current_map = 5
+    env._last_overworld_move_action = None
+    env._last_script_lock = False
+    env._last_cb2 = 134571445
+    env._battle_switch_cooldown = 0
+    env._battle_active_key = None
+    env._battle_active_hp_prev = 0
+    env._battle_voluntary_switches_no_dmg = 0
+    env._battle_dmg_at_last_switch = 0
+    env._smart_flee_rewarded_since_heal = False
+    env._battle_entered_critical_wild = False
+    env._last_nav_hint = "none"
+
+    env._run_action = lambda act: (
+        np.zeros((160, 240, 3), dtype=np.uint8),
+        np.zeros((84, 84, 1), dtype=np.uint8),
+        {
+            **crit_info,
+            "gMain_callback2": state["cb2"],
+            "in_battle": state["in_battle"],
+            "e1_hp": state["e_hp"],
+        },
+    )
+
+    # 2. Entrar em batalha selvagem com 1 desmaiado & 0 pocoes -> LOW-HP WILD PENALTY (-25.0) e suprime First Strike
+    state["cb2"] = 0x08011101
+    state["in_battle"] = 1
+    state["e_hp"] = 16
+    struct.pack_into("<H", ram, b1 + 0x28, 16)
+    _, r_enter, _, _, _ = env.step(ActionSpace.NAMES.index("A"))
+    assert env._battle_entered_critical_wild is True
+    assert np.isclose(r_enter, CFG.low_hp_battle_penalty)
+
+    # Causar dano nao paga First Strike (+10) durante entrada critica
+    state["e_hp"] = 8
+    dmg_before = env._rewards.damage
+    env.step(ActionSpace.NAMES.index("A"))
+    assert env._rewards.damage - dmg_before < 5.0
+
+    # 3. Abrir PKMN (main_cur=2 + A) com ativo VIVO paga -4.0 sem bloquear
+    what_will = _encode_tbl_bytes("what will bulba do?")
+    ram[RamReader._BATTLE_STRING_OFFSET : RamReader._BATTLE_STRING_OFFSET + len(what_will)] = what_will
+    ram[RamReader._ACTION_CURSOR_OFFSET] = 2
+    idle_before = env._rewards.idle_pen
+    env.step(ActionSpace.NAMES.index("A"))
+    assert np.isclose(env._rewards.idle_pen - idle_before, CFG.voluntary_switch_spam_penalty)
+
+    # 4. Fugir da batalha selvagem com party critica/desmaiada & 0 pocoes -> Smart flee (+25.0)
+    state["cb2"] = 134571445
+    state["in_battle"] = 0
+    heal_before = env._rewards.heal
+    env.step(ActionSpace.NAMES.index("A"))
+    assert np.isclose(env._rewards.heal - heal_before, CFG.smart_flee_bonus)

@@ -248,8 +248,10 @@ class Strategist:
             if (
                 context.get("is_wild", False)
                 and potions == 0
-                and 0.0 < active_hp_pct < 0.35
-                and party_hp_pct < 0.35
+                and (
+                    (0.0 < active_hp_pct < 0.35 and party_hp_pct < 0.45)
+                    or (int(context.get("fainted_count", 0)) >= 1 and party_hp_pct < 0.55)
+                )
             ):
                 return "flee", 0.5
             return "fight", 0.0
@@ -1181,13 +1183,14 @@ class Strategist:
             cur_goal = self._current_goal
         is_heal_center_arrival = (
             cur_goal.priority == "heal"
-            and map_key in ((5, 4), (6, 1), (4, 0))
+            and map_key == (4, 0)
             and self._heal_alignment_available
         )
         if (
             cur_goal.issued_on_map != (-1, -1)
             and map_key != cur_goal.issued_on_map
             and (cur_goal.target_map_bank, cur_goal.target_map_id) == map_key
+            and map_key not in ((5, 4), (6, 1))
             and (
                 (map_key not in self._rewarded_targets and map_key not in self._visited_maps_ep)
                 or is_heal_center_arrival

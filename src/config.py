@@ -182,7 +182,7 @@ class Config:
     whiteout_idle_multiplier:  float = 0.0
     terminate_on_whiteout:     bool  = True
     wild_grind_penalty:        float = 0.0
-    low_hp_battle_penalty:     float = -15.0
+    low_hp_battle_penalty:     float = -25.0
 
     # [FIX v12-B / v13-A] Anti-farming: threshold RANDOMIZADO por episódio
     # v12 usava 0.60 fixo → agente calibrou farming em exatamente 0.60.
@@ -213,14 +213,14 @@ class Config:
     potion_trigger_hp_pct:                float = 0.38
     potion_macro_bonus:                   float = 25.0
     mart_buy_bonus:                       float = 80.0
-    center_heal_macro_bonus:              float = 15.0
+    center_heal_macro_bonus:              float = 35.0
     super_effective_bonus:                float = 3.0
     flee_trainer_penalty:                 float = -5.0
     flee_trainer_cursor_penalty:          float = -1.0
     status_move_spam_penalty:             float = -1.5
     voluntary_switch_spam_penalty:        float = -4.0
     unnecessary_flee_penalty:             float = -25.0
-    smart_flee_bonus:                     float = 15.0
+    smart_flee_bonus:                     float = 25.0
     forced_switch_bonus:                  float = 10.0
 
     # [FIX v13-B] entry_bonus_revisit: 2.0 → 0.0 (zero não dá incentivo)

@@ -802,6 +802,17 @@ def test_strategist_battle_tactical_orientation_modes():
     strat.update(info_bat_flee, ram, True, 124)
     assert np.isclose(strat.get_tactical_signal(), 0.5)
     assert strat.current_goal.priority == "heal" and "Flee" in strat.current_goal.sub_goal
+
+    # 7. Fainted backup + party HP < 55% + 0 potions -> tambem aciona phase='flee' (0.5)
+    struct.pack_into("<HH", ram, p1 + 86, 0, 14)  # 0/14 fainted slot 1 (hp=0, maxhp=14)
+    struct.pack_into("<HH", ram, p0 + 86, 15, 24)
+    struct.pack_into("<H", ram, b0 + 0x28, 15)
+    info_bat_fainted_flee = {
+        "map_bank": 3, "map_id": 41, "gMain_callback2": 0x08011101,
+        "p1_lvl": 9, "p1_hp": 15, "p1_maxhp": 24, "p2_lvl": 4, "p2_hp": 0, "p2_maxhp": 14,
+    }
+    strat.update(info_bat_fainted_flee, ram, True, 124)
+    assert np.isclose(strat.get_tactical_signal(), 0.5)
     strat.close()
 
 
@@ -865,7 +876,7 @@ def test_strategist_pokecenter_heal_routing_and_gary_individual_level_readiness(
     strat._ollama_cooldown_until = 0.0  # libera mock LLM ao entrar em (5,4)
 
     b_enter1 = strat.update({**hurt3, "map_bank": 5, "map_id": 4, "player_x": 7, "player_y": 8}, None, False, 124)
-    assert np.isclose(b_enter1, CFG.strategist_goal_bonus)
+    assert b_enter1 == 0.0  # Sem bonus gratis na porta do Centro; precisa curar primeiro
     assert (strat.current_goal.target_map_bank, strat.current_goal.target_map_id) == (5, 4)
     assert strat.current_goal.navigation_hint == "north"
 
@@ -874,7 +885,7 @@ def test_strategist_pokecenter_heal_routing_and_gary_individual_level_readiness(
     assert (strat.current_goal.target_map_bank, strat.current_goal.target_map_id) == (5, 4)
     assert strat.current_goal.navigation_hint == "interact"
 
-    # Se sair e voltar sem curar -> bounce nao paga bonus de novo
+    # Se sair e voltar sem curar -> tambem paga 0.0
     strat.update({**hurt3, "map_bank": 3, "map_id": 1, "player_x": 26, "player_y": 27}, None, False, 124)
     b_bounce = strat.update({**hurt3, "map_bank": 5, "map_id": 4, "player_x": 7, "player_y": 8}, None, False, 124)
     assert b_bounce == 0.0
@@ -891,10 +902,11 @@ def test_strategist_pokecenter_heal_routing_and_gary_individual_level_readiness(
     assert strat.current_goal.navigation_hint == "south"
     assert strat.current_goal.priority == "explore"
 
-    # Apos recuperar 100%, uma nova ida machucado a (5, 4) volta a pagar +15.0 de alinhamento
+    # Ao retornar ferido, porta continua 0.0 e objetivo aponta para dentro de (5, 4)
     strat.update({**hurt3, "map_bank": 3, "map_id": 1, "player_x": 26, "player_y": 27}, None, False, 124)
     b_enter2 = strat.update({**hurt3, "map_bank": 5, "map_id": 4, "player_x": 7, "player_y": 8}, None, False, 124)
-    assert np.isclose(b_enter2, CFG.strategist_goal_bonus)
+    assert b_enter2 == 0.0
+    assert (strat.current_goal.target_map_bank, strat.current_goal.target_map_id) == (5, 4)
 
     # 3. Route 22 contra Rival Gary: 3 Pokemon Lv 7+3+3 (soma=13 >= 12, mas max_mon_level=7 < 11) -> manda treinar
     underleveled_sum = {

@@ -110,6 +110,7 @@ class PokemonEnv(gym.Env):
         self._battle_voluntary_switches_no_dmg: int = 0
         self._battle_dmg_at_last_switch: int = 0
         self._smart_flee_rewarded_since_heal: bool = False
+        self._battle_entered_critical_wild: bool = False
         self._last_nav_hint: str = ""
 
     @property
@@ -408,19 +409,22 @@ class PokemonEnv(gym.Env):
             return False
         log.info(f"[Env {self.env_id}] Executing Forced Switch Macro (target_slot={target_slot})...")
 
-        bt0 = RamAdvisor.decode_ram_text(RamReader.get_battle_text_slice(ram))
-        if "use next pokemon" in bt0:
-            for _ in range(8):
-                info = self._macro_step("A", hold=5, delay=20)
+        cb2 = 0
+        for _ in range(16):
+            info = self._macro_step(None, hold=0, delay=12)
+            cb2 = int(info.get("gMain_callback2", 0) or 0)
+            if cb2 == 0x0811EBA1 or cb2 == 134571445:
+                break
+            ram_w = self.env.get_ram()
+            bt_w = RamAdvisor.decode_ram_text(RamReader.get_battle_text_slice(ram_w))
+            if cb2 == 0x08011101 and ("use next pokemon" in bt_w or "fainted" in bt_w):
+                info = self._macro_step("A", hold=5, delay=18)
                 cb2 = int(info.get("gMain_callback2", 0) or 0)
-                if 0x08110000 <= cb2 <= 0x0812FFFF:
+                if cb2 == 0x0811EBA1 or cb2 == 134571445:
                     break
 
-        for _ in range(10):
-            info = self._macro_step(None, hold=0, delay=10)
-            cb2 = int(info.get("gMain_callback2", 0) or 0)
-            if cb2 == 0x0811EBA1:
-                break
+        if cb2 != 0x0811EBA1:
+            return False
         self._macro_step(None, hold=0, delay=15)
 
         ew = RamAdvisor.decode_ram_text(self.env.get_ram()[138520:138776]).strip()
@@ -826,6 +830,7 @@ class PokemonEnv(gym.Env):
         self._battle_voluntary_switches_no_dmg = 0
         self._battle_dmg_at_last_switch = 0
         self._smart_flee_rewarded_since_heal = False
+        self._battle_entered_critical_wild = False
         self._last_nav_hint           = self._strategist.current_goal.navigation_hint
 
         log.debug(
@@ -939,6 +944,12 @@ class PokemonEnv(gym.Env):
                 )
                 if 0 <= move_cur_pre < 4 and scores_pre[move_cur_pre] <= 0.05 and max(scores_pre) > 0.10:
                     battle_guard_pen += CFG.status_move_spam_penalty
+            elif not active_fainted_pre and "what will" in bt_pre and main_cur_pre == 2 and action_name == "A":
+                battle_guard_pen += CFG.voluntary_switch_spam_penalty
+                log.info(
+                    f"[Env {self.env_id}] Voluntary PKMN menu open while active alive! "
+                    f"{CFG.voluntary_switch_spam_penalty:.1f}"
+                )
 
         raw_frame, pooled, info  = self._run_action(action)
         self._last_raw_frame     = raw_frame
@@ -975,6 +986,7 @@ class PokemonEnv(gym.Env):
             self._battle_active_hp_prev = 0
             self._battle_voluntary_switches_no_dmg = 0
             self._battle_dmg_at_last_switch = 0
+            self._battle_entered_critical_wild = False
             self._last_battle_best_slot = 0
             self._last_battle_best_mult = 1.0
         else:
@@ -1069,6 +1081,19 @@ class PokemonEnv(gym.Env):
                 and party_sz_now < min(6, 4 + RamReader.badges(info))
                 and e_mon_t["species"] > 0
                 and e_mon_t["species"] not in party_sp_now
+                and not (
+                    potions == 0
+                    and (
+                        (cur_hp / float(max_hp)) < 0.40
+                        or (
+                            sum(
+                                1 for i in range(1, 7)
+                                if info.get(f"p{i}_maxhp", 0) > 0 and info.get(f"p{i}_hp", 0) == 0
+                            ) >= 1
+                            and (cur_hp / float(max_hp)) < 0.55
+                        )
+                    )
+                )
                 and self._battle_capture_attempts < CFG.max_capture_macro_attempts_per_battle
                 and self._battle_capture_cooldown == 0
             ):
@@ -1117,7 +1142,6 @@ class PokemonEnv(gym.Env):
                 ram_array = ram_after
             elif (
                 not _in_battle_now
-                and not _script_lock
                 and mk_now in ((5, 4), (6, 1))
                 and cur_hp > 0
                 and (
@@ -1541,6 +1565,9 @@ class PokemonEnv(gym.Env):
             badges=RamReader.badges(info),
             max_mon_level=max_mon_lvl_now,
         )
+        if getattr(self, "_battle_entered_critical_wild", False):
+            dmg_reward *= 0.20
+            vic_bonus *= 0.20
         step_reward += self._rewards.add("damage", dmg_reward)
 
         if _in_battle_now and _cb2 == 0x08011101 and ram_array is not None:
@@ -1600,17 +1627,26 @@ class PokemonEnv(gym.Env):
                 p1_hp = int(info.get("p1_hp", cur_hp) or 0)
                 p1_max = max(int(info.get("p1_maxhp", max_hp) or 0), 1)
                 lead_pct = p1_hp / float(p1_max)
+                fainted_b = sum(
+                    1 for i in range(1, 7)
+                    if info.get(f"p{i}_maxhp", 0) > 0 and info.get(f"p{i}_hp", 0) == 0
+                )
+                party_pct_b = (cur_hp / float(max_hp)) if max_hp > 0 else 1.0
                 if (
                     not RamReader.is_trainer_battle(ram_array)
                     and RamReader.get_potions_count(ram_array) == 0
                     and max_hp > 0
-                    and lead_pct < 0.35
-                    and (cur_hp / max_hp) < 0.45
+                    and (
+                        (lead_pct < 0.35 and party_pct_b < 0.50)
+                        or party_pct_b < 0.40
+                        or (fainted_b >= 1 and party_pct_b < 0.60)
+                    )
                 ):
+                    self._battle_entered_critical_wild = True
                     step_reward += self._rewards.add("idle_pen", CFG.low_hp_battle_penalty)
                     log.info(
                         f"[Env {self.env_id}] LOW-HP WILD BATTLE PENALTY {CFG.low_hp_battle_penalty:.1f} "
-                        f"(hp={cur_hp}/{max_hp}, lead={p1_hp}/{p1_max})"
+                        f"(hp={cur_hp}/{max_hp}, lead={p1_hp}/{p1_max}, fainted={fainted_b})"
                     )
 
         # [FIX v14-B] First Strike Reward (com fadiga por mapa)
@@ -1624,11 +1660,18 @@ class PokemonEnv(gym.Env):
             if _in_battle_now
             else 1.0
         )
-        if _in_battle_now and self._stats.current_battle_damage > 0 and not getattr(self._stats, 'first_strike_paid', False):
+        if _in_battle_now and getattr(self, "_battle_entered_critical_wild", False):
+            battle_fatigue = min(battle_fatigue, 0.20)
+        if (
+            _in_battle_now
+            and self._stats.current_battle_damage > 0
+            and not getattr(self._stats, 'first_strike_paid', False)
+        ):
             self._stats.first_strike_paid = True
-            actual_first_strike = CFG.first_strike_bonus * battle_fatigue
-            step_reward += self._rewards.add("damage", actual_first_strike)
-            log.info(f"[Env {self.env_id}] First Strike! +{actual_first_strike:.1f} (fatigue={battle_fatigue:.2f})")
+            if not getattr(self, "_battle_entered_critical_wild", False):
+                actual_first_strike = CFG.first_strike_bonus * battle_fatigue
+                step_reward += self._rewards.add("damage", actual_first_strike)
+                log.info(f"[Env {self.env_id}] First Strike! +{actual_first_strike:.1f} (fatigue={battle_fatigue:.2f})")
 
         # [FIX v32] Efetividade de tipo (>=2x super-efetivo) & anti-fuga (funciona com script_lock=1 em treinadores)
         if _in_battle_now and dmg_reward > 0.0 and self._last_battle_best_mult >= 2.0:
@@ -1683,7 +1726,7 @@ class PokemonEnv(gym.Env):
                 step_reward += self._rewards.add("idle_pen", CFG.unnecessary_flee_penalty)
                 log.info(f"[Env {self.env_id}] Unnecessary wild flee! {CFG.unnecessary_flee_penalty:.1f}")
             elif (
-                party_hp_pct_now < 0.35
+                (party_hp_pct_now < 0.45 or has_fainted_now)
                 and RamReader.get_potions_count(ram_array) == 0
                 and not getattr(self, "_smart_flee_rewarded_since_heal", False)
             ):

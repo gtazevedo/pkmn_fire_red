@@ -502,6 +502,21 @@ class RamReader:
         party_species = set(cls.get_party_species(ram_array))
         party_sz = cls.party_size(info)
         max_early_party = min(6, 4 + cls.badges(info))
+        has_hp_fields = any(f"p{i}_hp" in info for i in range(1, 7))
+        party_hp_val = cls.party_hp(info)
+        party_max_val = max(cls.party_max_hp(info), 1)
+        party_hp_pct_val = party_hp_val / float(party_max_val)
+        fainted_cnt = sum(
+            1 for i in range(1, 7)
+            if info.get(f"p{i}_maxhp", 0) > 0 and info.get(f"p{i}_hp", 0) == 0
+        )
+        potions_cnt = cls.get_potions_count(ram_array)
+        party_critical_no_potions = (
+            has_hp_fields
+            and potions_cnt == 0
+            and party_max_val > 0
+            and (party_hp_pct_val < 0.40 or (fainted_cnt >= 1 and party_hp_pct_val < 0.55))
+        )
         can_capture = (
             is_wild
             and balls > 0
@@ -510,6 +525,7 @@ class RamReader:
             and party_sz < max_early_party
             and e_mon["species"] > 0
             and e_mon["species"] not in party_species
+            and not party_critical_no_potions
         )
 
         obs[0:4] = scores
