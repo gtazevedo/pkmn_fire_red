@@ -1056,3 +1056,39 @@ def test_v32i_pokecenter_tactical_signal_and_viridian_forest_corridor():
     )
     assert strat._heuristic_goal(ctx_south).navigation_hint == "north"
     strat.close()
+
+
+def test_advisor_rejects_pokemon_nickname_prompts_in_lab_and_capture():
+    adv = RamAdvisor()
+
+    # 1. Overworld no Oak's Lab (4,3) mesmo com party_level=0: prompt de nickname exige B (rejeitar apelido)
+    ram_lab_nick = _ram_with_dialogue("Do you want to give a nickname to this BULBASAUR? YES NO")
+    rew_b = adv.update(
+        in_battle=False, script_lock=True, action_idx=adv.B_IDX,
+        ram_array=ram_lab_nick, party_level=0, map_key=(4, 3), party_hp_pct=1.0,
+    )
+    assert np.isclose(rew_b, adv.YES_NO_BONUS)
+    assert adv._current_situation == adv.SIT_YES_NO
+    assert adv._yes_no_rec_action == adv.B_IDX
+
+    rew_a = adv.update(
+        in_battle=False, script_lock=True, action_idx=adv.A_IDX,
+        ram_array=ram_lab_nick, party_level=0, map_key=(4, 3), party_hp_pct=1.0,
+    )
+    assert rew_a == 0.0
+
+    # 2. Pos-captura em batalha: buffer de overworld vazio, mas gDisplayedStringBattle (0x2298C) pede nickname
+    adv.reset()
+    ram_bat = np.zeros(262144 + 0x6000, dtype=np.uint8)
+    inv = {v: k for k, v in RamAdvisor.CHAR_MAP.items() if isinstance(k, int) and len(v) == 1}
+    msg = "give a nickname to the captured pidgey?"
+    encoded = [inv[ch] for ch in msg if ch in inv] + [0xFF]
+    ram_bat[0x2298C : 0x2298C + len(encoded)] = encoded
+
+    rew_cap_b = adv.update(
+        in_battle=True, script_lock=False, action_idx=adv.B_IDX,
+        ram_array=ram_bat, party_level=9, map_key=(3, 19), party_hp_pct=0.9,
+    )
+    assert adv._current_situation == adv.SIT_YES_NO
+    assert adv._yes_no_rec_action == adv.B_IDX
+    assert np.isclose(rew_cap_b, adv.YES_NO_BONUS)

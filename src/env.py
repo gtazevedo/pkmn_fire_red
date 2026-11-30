@@ -390,7 +390,7 @@ class PokemonEnv(gym.Env):
             self._macro_step("DOWN", hold=5, delay=8)
         self._macro_step("A", hold=5, delay=20)    # Seleciona Poké Ball
         info = self._macro_step("A", hold=5, delay=120)  # USE + animação de lançamento
-        for step_k in range(12):
+        for step_k in range(28):
             cb2 = int(info.get("gMain_callback2", 0) or 0)
             if cb2 == 134571445:
                 break

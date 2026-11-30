@@ -145,6 +145,13 @@ class RamAdvisor:
         else:
             self._last_decoded_text = ""
 
+        battle_decoded = (
+            self.decode_ram_text(ram_array[0x2298C : 0x2298C + 160])
+            if (in_battle and ram_array is not None and len(ram_array) >= 0x2298C + 160)
+            else ""
+        )
+        is_nickname_prompt = ("nickname" in decoded_text) or ("nickname" in battle_decoded)
+
         if script_lock and not in_battle:
             if text_changed:
                 self.dialogue_stuck_steps = 0
@@ -159,9 +166,9 @@ class RamAdvisor:
             self.dialogue_stuck_steps = 0
 
         # Classifica a situação usando regras de texto se o texto existir
-        if decoded_text.strip():
+        if decoded_text.strip() or is_nickname_prompt:
             # YES/NO Prompts
-            if ("yes" in decoded_text and "no" in decoded_text) or "would you like" in decoded_text or "do you want to" in decoded_text or "yes/no" in decoded_text:
+            if is_nickname_prompt or ("yes" in decoded_text and "no" in decoded_text) or "would you like" in decoded_text or "do you want to" in decoded_text or "yes/no" in decoded_text:
                 situation = self.SIT_YES_NO
                 self.total_yes_no_steps += 1
                 is_starter_prompt = (party_level == 0 and map_key in ((-1, -1), (4, 3)))
@@ -177,9 +184,12 @@ class RamAdvisor:
                     and map_key in ((5, 3), (6, 0))
                     and ("okay?" in decoded_text or "that will be" in decoded_text)
                 )
-                self._yes_no_rec_action = (
-                    self.A_IDX if (is_starter_prompt or is_heal_prompt or is_mart_prompt) else self.B_IDX
-                )
+                if is_nickname_prompt:
+                    self._yes_no_rec_action = self.B_IDX
+                else:
+                    self._yes_no_rec_action = (
+                        self.A_IDX if (is_starter_prompt or is_heal_prompt or is_mart_prompt) else self.B_IDX
+                    )
             # Fight Move Selection Screen
             elif "pp " in decoded_text or "pp  " in decoded_text:
                 situation = self.SIT_MOVE_SELECT
