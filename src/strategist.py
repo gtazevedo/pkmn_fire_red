@@ -266,6 +266,15 @@ class Strategist:
             and ((potions < 2 and money >= 300) or (balls < 3 and money >= 200))
         ):
             return "mart_buy", 1.0
+        party_hp = int(context.get("party_hp", 0))
+        party_hp_pct = float(context.get("party_hp_pct", 1.0))
+        fainted = int(context.get("fainted_count", 0))
+        if (
+            (bank, mid) in ((5, 4), (6, 1))
+            and party_hp > 0
+            and (party_hp_pct < 0.85 or fainted >= 1)
+        ):
+            return "center_heal", 1.0
         return "overworld", 0.0
 
     def should_trigger(
@@ -408,7 +417,8 @@ class Strategist:
             "- Center & Preparation: when needs_center_heal=True (e.g. multiple injured Pokemon, fainted party member, or low HP), route to ViridianCenter (5,4) or PewterCenter (6,1) and stay inside until HP >= 90% and fainted == 0 before exiting south.\n"
             "- Rival Gary (Route 22 has Pidgey Lv 9 + starter): do NOT fight Gary until max_mon_lvl >= 11, lead_lvl >= 10, fainted == 0, and hp_pct >= 0.75; otherwise train on Route 1/Route 2 or heal in Viridian first.\n"
             "- Tactics: switch to alive backup ONLY when active_fainted=True; use Potion when active_hp_pct < 0.38; throw Poke Ball if can_capture=True; "
-            "flee wild battle if active_hp_pct < 0.35 and potions == 0; buy Potions/Balls in Mart when low and money >= 300.\n"
+            "flee wild battle if active_hp_pct < 0.35 and potions == 0; buy Potions/Balls in Mart when low and money >= 300; "
+            "use tactical heal inside Pokemon Center when needs_center_heal=True.\n"
             "- Combat Rule: when in_battle=True and active_fainted=False and potions == 0 (and not fleeing), ALWAYS fight (priority=\"explore\" or \"battle_gym\"); NEVER suggest switching Pokemon or priority=\"heal\".\n"
             "- Keep target_map_bank and target_map_id aligned with Kanto maps or the baseline unless low HP or dialogue requires overriding.\n"
             "- Kanto maps (bank,id): Pallet=(3,0), RedHouse=(4,0), OakLab=(4,3), "
@@ -970,6 +980,11 @@ class Strategist:
                 px_v = int(context.get("player_x", 0))
                 py_v = int(context.get("player_y", 0))
                 if px_v >= 24 and 1 <= py_v < 20:
+                    hint = "west"
+            elif (bank, mid) == (1, 0):
+                px_f = int(context.get("player_x", 0))
+                py_f = int(context.get("player_y", 0))
+                if py_f <= 16 and px_f > 10:
                     hint = "west"
             return StrategicGoal(
                 sub_goal=sub_goal,

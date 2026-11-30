@@ -499,3 +499,21 @@ def test_v32g_multimon_level_cap_fatigue_and_center_full_heal_bonus():
     }, in_battle=False)
     expected_center = (18.0 / 60.0) * CFG.heal_reward_scale + CFG.center_full_heal_bonus
     assert abs(rew_center - expected_center) < 1e-6
+
+
+def test_v32i_dungeon_bank1_parity_for_exploration_and_fatigue():
+    stats = EpisodeStats()
+    stats.reset({"map_bank": 1, "map_id": 0, "player_x": 29, "player_y": 62, "p1_lvl": 9, "p1_hp": 28, "p1_maxhp": 28})
+    # Viridian Forest (bank=1) deve receber bonus outdoor por tile + new_map_bonus_route (15.0)
+    r_forest, is_new = stats.update_exploration((1, 0, 28, 62), (1, 0), include_new_map_bonus=True)
+    assert is_new is False
+    assert r_forest > CFG.explore_weight  # inclui explore_weight_outdoor_bonus
+
+    r_new_cave, is_new_cave = stats.update_exploration((1, 1, 5, 5), (1, 1), include_new_map_bonus=True)
+    assert is_new_cave is True
+    assert r_new_cave >= CFG.new_map_bonus_route
+
+    # Fadiga amigavel ate 4 batalhas para bank=1 abaixo de Lv 14
+    stats.current_battle_map = (1, 0)
+    stats.map_battles[(1, 0)] = 4
+    assert stats.current_battle_fatigue(has_parcel=False, party_level=16, badges=0, max_mon_level=9) == 1.0

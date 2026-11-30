@@ -917,3 +917,164 @@ def test_compass_anti_border_bounce_and_hint_flip_exploit(tmp_path):
     m_after_parcel = env._rewards.milestone
     env.step(ActionSpace.NAMES.index("LEFT"))
     assert env._rewards.milestone > m_after_parcel
+
+
+def test_v32i_pokecenter_heal_macro_and_frontier_backtrack_guard(tmp_path):
+    """Testa TACTICAL_MACRO no Centro Pokemon (5,4) e guarda anti-recuo na fronteira de Viridian Forest."""
+    from src.advisor import RamAdvisor
+    from src.config import CFG, ActionSpace
+    from src.env import PokemonEnv
+    from src.progress import EpisodeStats, ProgressManager, RewardAccumulator
+    from src.strategist import Strategist
+    from src.vision import VisionEngine
+
+    ram = _make_full_ram()
+    sb1 = 0x025560
+    struct.pack_into("<iiI", ram, 262144 + 0x5040, 24, 24, 0x02031000)
+    struct.pack_into("<hh", ram, sb1, 7, 8)
+    ram[sb1 + RamReader._POKEDEX_FLAG_OFFSET] = RamReader._POKEDEX_FLAG_MASK
+    p_base = RamReader._PLAYER_PARTY_OFFSET
+    struct.pack_into("<H", ram, p_base + 32, 1)
+    ram[p_base + 84] = 9
+    struct.pack_into("<HH", ram, p_base + 86, 10, 28)  # 10/28 HP (<85%)
+
+    class StubRetroEnv:
+        def get_ram(self):
+            return ram
+
+    state = {"bank": 5, "mid": 4, "x": 7, "y": 8}
+
+    def _set_pos(bank: int, mid: int, x: int, y: int) -> None:
+        state["bank"] = bank
+        state["mid"] = mid
+        state["x"] = x
+        state["y"] = y
+        struct.pack_into("<hh", ram, sb1, x, y)
+
+    env = PokemonEnv.__new__(PokemonEnv)
+    env.env_id = 0
+    env._fixed_state_file = None
+    env._enable_stochasticity = False
+    env.env = StubRetroEnv()
+    env._total_steps_ref = [3_000_000]
+    env._cached_total_steps = 3_000_000
+    env._stats = EpisodeStats()
+    init_info = {
+        "map_bank": 5, "map_id": 4, "player_x": 7, "player_y": 8,
+        "p1_lvl": 9, "p1_hp": 10, "p1_maxhp": 28, "gMain_callback2": 134571445,
+    }
+    env._stats.reset(init_info, ram_array=ram)
+    env._rewards = RewardAccumulator()
+    env._advisor = RamAdvisor()
+    env._strategist = Strategist(advisor=env._advisor, async_mode=False)
+    env._strategist._ollama_cooldown_until = 1e18
+    env._strategist.update = lambda *a, **kw: 0.0
+    env._progress = ProgressManager(progress_dir=str(tmp_path), state_file="/tmp/Start.state.gz")
+    env._vision = VisionEngine()
+    env._episode_num = 1
+    env._farm_ratio_threshold = 0.90
+    env._map_history = []
+    env._last_map_transition_step = 0
+    env._stairs_loop_count = 0
+    env._explore_reward_per_map = {}
+    env._prev_map_key = (5, 4)
+    env._compass_bounds_per_map = {(5, 4): {"x_min": 7, "x_max": 7, "y_min": 8, "y_max": 8}}
+    env._compass_reward_per_map = {}
+    env._ever_left_interior = True
+    env._steps_interior_only = 0
+    env._battle_screenshot_saved = True
+    env._had_parcel_in_ep = False
+    env._had_teachy_tv_in_ep = False
+    env._parcel_delivered_in_ep = False
+    env._battle_potion_attempts = 0
+    env._battle_potion_cooldown = 0
+    env._battle_capture_attempts = 0
+    env._battle_capture_cooldown = 0
+    env._episode_tm_attempts = 0
+    env._mart_buy_rewarded_in_ep = False
+    env._mart_buy_attempts = 0
+    env._center_heal_macro_attempts = 0
+    env._spawn_map_rank = 0
+    env._frontier_advanced_maps = set()
+    env._owned_species_in_ep = {1}
+    env._prev_party_size_in_ep = 1
+    env._last_battle_best_slot = 0
+    env._last_battle_best_mult = 1.0
+    env._last_was_trainer_battle = False
+    env._battle_captured_this_battle = False
+    env._last_overworld_tile = ()
+    env._pending_event_save_flags = 0
+    env._steps_in_current_map = 0
+    env._last_overworld_move_action = None
+    env._last_script_lock = False
+    env._last_cb2 = 134571445
+    env._battle_switch_cooldown = 0
+    env._battle_active_key = None
+    env._battle_active_hp_prev = 0
+    env._battle_voluntary_switches_no_dmg = 0
+    env._battle_dmg_at_last_switch = 0
+    env._smart_flee_rewarded_since_heal = False
+    env._last_nav_hint = "north"
+
+    def fake_run_action(act):
+        hp_v = struct.unpack_from("<H", ram, p_base + 86)[0]
+        return (
+            np.zeros((160, 240, 3), dtype=np.uint8),
+            np.zeros((84, 84, 1), dtype=np.uint8),
+            {
+                "map_bank": state["bank"], "map_id": state["mid"],
+                "player_x": state["x"], "player_y": state["y"],
+                "gMain_callback2": 134571445, "in_battle": 0, "script_lock": 0,
+                "p1_lvl": 9, "p1_hp": hp_v, "p1_maxhp": 28,
+            },
+        )
+
+    env._run_action = fake_run_action
+
+    # 1. TACTICAL_MACRO em (5, 4) ferido cura party e paga center_heal_macro_bonus + heal_reward
+    heal_calls = {"n": 0}
+
+    def fake_heal_macro():
+        heal_calls["n"] += 1
+        struct.pack_into("<HH", ram, p_base + 86, 28, 28)
+        env._last_macro_info = {
+            "map_bank": 5, "map_id": 4, "player_x": 7, "player_y": 4,
+            "gMain_callback2": 134571445, "in_battle": 0, "script_lock": 0,
+            "p1_lvl": 9, "p1_hp": 28, "p1_maxhp": 28,
+        }
+        return True
+
+    env._run_pokecenter_heal_macro = fake_heal_macro
+    _, _, _, _, _ = env.step(ActionSpace.NAMES.index("TACTICAL_MACRO"))
+    assert heal_calls["n"] == 1
+    assert np.isclose(env._rewards.tactical, CFG.center_heal_macro_bonus)
+    assert env._rewards.heal >= CFG.center_full_heal_bonus
+
+    # 2a tentativa ja saudavel nao executa macro e paga wasted_macro_penalty
+    tact_before = env._rewards.tactical
+    env.step(ActionSpace.NAMES.index("TACTICAL_MACRO"))
+    assert heal_calls["n"] == 1
+    assert np.isclose(env._rewards.tactical - tact_before, CFG.wasted_macro_penalty)
+
+    # 2. Spawn na fronteira Viridian Forest (1,0, rank=15): recuo a (15,0) e (3,41) bloqueia map_disc e reduz explore; avanco a (15,2) paga frontier_advance_bonus
+    env._spawn_map_rank = 15
+    env._prev_map_key = (1, 0)
+    env._stats.steps = 5
+    env._rewards.reset()
+    env._strategist._current_goal.priority = "explore"
+    env._strategist._current_goal.navigation_hint = "none"
+
+    _set_pos(15, 0, 7, 10)
+    env.step(ActionSpace.NAMES.index("DOWN"))
+    assert env._rewards.map_disc == 0.0
+    exp_back = env._rewards.explore
+    assert exp_back > 0.0 and exp_back <= CFG.explore_weight * CFG.backtrack_explore_scale + 1e-6
+
+    _set_pos(3, 41, 35, 9)
+    env.step(ActionSpace.NAMES.index("LEFT"))
+    assert env._rewards.map_disc == 0.0
+
+    # Avancar adiante na rota correta -> Viridian Forest North Gate (15,2, rank=16 > 15) paga frontier_advance_bonus (+30.0)
+    _set_pos(15, 2, 7, 10)
+    env.step(ActionSpace.NAMES.index("UP"))
+    assert np.isclose(env._rewards.map_disc, CFG.frontier_advance_bonus)

@@ -17,7 +17,7 @@ from src.battle_data import score_moves
 from src.reader import RamReader
 from src.advisor import RamAdvisor
 from src.strategist import Strategist
-from src.progress import EpisodeStats, RewardAccumulator, get_progress_manager
+from src.progress import EpisodeStats, ProgressManager, RewardAccumulator, get_progress_manager
 from src.vision import VisionEngine, GameState
 
 class PokemonEnv(gym.Env):
@@ -87,6 +87,9 @@ class PokemonEnv(gym.Env):
         self._episode_tm_attempts: int = 0
         self._mart_buy_rewarded_in_ep: bool = False
         self._mart_buy_attempts: int = 0
+        self._center_heal_macro_attempts: int = 0
+        self._spawn_map_rank: int = 0
+        self._frontier_advanced_maps: set[tuple[int, int]] = set()
         self._owned_species_in_ep: set[int] = set()
         self._prev_party_size_in_ep: int = 0
         self._last_battle_best_slot: int = 0
@@ -572,6 +575,94 @@ class PokemonEnv(gym.Env):
                 break
         log.info(f"[Env {self.env_id}] Mart Buy Macro completed.")
 
+    def _run_pokecenter_heal_macro(self) -> bool:
+        """Navega até o balcão da Nurse Joy (7, 4) no Centro Pokémon e conclui a cura completa."""
+        info0 = self._macro_step(None, hold=0, delay=1)
+        ram0 = self.env.get_ram()
+        RamReader.enrich_info_from_ram(info0, ram0)
+        mk0 = (RamReader.map_bank(info0), RamReader.map_id(info0))
+        if mk0 not in ((5, 4), (6, 1)):
+            return False
+        log.info(f"[Env {self.env_id}] Executing PokéCenter Heal Macro on {mk0}...")
+
+        # Aguarda eventual animação/warp da porta terminar
+        info_n = info0
+        ram_n = ram0
+        for _ in range(8):
+            if not (RamReader.is_script_locked(ram_n) or bool(info_n.get("script_lock", 0))):
+                break
+            info_n = self._macro_step(None, hold=0, delay=10)
+            ram_n = self.env.get_ram()
+            RamReader.enrich_info_from_ram(info_n, ram_n)
+
+        # Caminha até o balcão da Nurse Joy (7, 4) evitando voltar para a porta (7, 8)
+        for _ in range(18):
+            mk_n = (RamReader.map_bank(info_n), RamReader.map_id(info_n))
+            cb2_n = int(info_n.get("gMain_callback2", 134571445) or 134571445)
+            px_n, py_n = RamReader.get_player_coords(ram_n, info_n)
+            if mk_n not in ((5, 4), (6, 1)) or cb2_n != 134571445:
+                return False
+            if px_n == 7 and py_n == 4:
+                break
+            if py_n >= 8:
+                btn = "UP"
+            elif px_n < 7:
+                btn = "RIGHT"
+            elif px_n > 7:
+                btn = "LEFT"
+            elif py_n > 4:
+                btn = "UP"
+            else:
+                btn = "DOWN"
+            info_n = self._macro_step(btn, hold=6, delay=10)
+            ram_n = self.env.get_ram()
+            RamReader.enrich_info_from_ram(info_n, ram_n)
+
+        # Garante olhar para cima (Nurse Joy) sem deslocar caso já esteja no balcão
+        info_chk = self._macro_step("UP", hold=3, delay=8)
+        ram_chk = self.env.get_ram()
+        RamReader.enrich_info_from_ram(info_chk, ram_chk)
+        mk_chk = (RamReader.map_bank(info_chk), RamReader.map_id(info_chk))
+        px_c, py_c = RamReader.get_player_coords(ram_chk, info_chk)
+        if mk_chk not in ((5, 4), (6, 1)) or px_c != 7 or py_c > 5:
+            return False
+
+        hp_start = RamReader.party_hp(info_chk)
+        fainted_start = sum(
+            1 for i in range(1, 7)
+            if info_chk.get(f"p{i}_maxhp", 0) > 0 and info_chk.get(f"p{i}_hp", 0) == 0
+        )
+
+        hp_a = hp_start
+        fainted_a = fainted_start
+        for step_idx in range(42):
+            info_a = self._macro_step("A", hold=6, delay=20)
+            ram_a = self.env.get_ram()
+            RamReader.enrich_info_from_ram(info_a, ram_a)
+            cb2_a = int(info_a.get("gMain_callback2", 0) or 0)
+            if cb2_a != 134571445:
+                for _ in range(4):
+                    info_b = self._macro_step("B", hold=5, delay=12)
+                    if int(info_b.get("gMain_callback2", 0) or 0) == 134571445:
+                        break
+                return False
+            lock_a = RamReader.is_script_locked(ram_a) or bool(info_a.get("script_lock", 0))
+            hp_a = RamReader.party_hp(info_a)
+            mhp_a = RamReader.party_max_hp(info_a)
+            fainted_a = sum(
+                1 for i in range(1, 7)
+                if info_a.get(f"p{i}_maxhp", 0) > 0 and info_a.get(f"p{i}_hp", 0) == 0
+            )
+            if not lock_a and step_idx >= 3 and mhp_a > 0 and hp_a >= mhp_a and fainted_a == 0:
+                log.info(f"[Env {self.env_id}] PokéCenter Heal Macro completed in {step_idx + 1} presses.")
+                return True
+            if not lock_a and step_idx >= 12 and (hp_a > hp_start or fainted_a < fainted_start):
+                log.info(f"[Env {self.env_id}] PokéCenter Heal Macro completed in {step_idx + 1} presses.")
+                return True
+
+        log.info(f"[Env {self.env_id}] PokéCenter Heal Macro finished loop (hp={hp_start}->{hp_a}).")
+        return bool(hp_a > hp_start or fainted_a < fainted_start)
+
     def _run_tm_macro(self):
         log.info(f"[Env {self.env_id}] Executing TM Macro (Robotic Arm)...")
         self._macro_step("START", hold=5, delay=20)
@@ -693,6 +784,8 @@ class PokemonEnv(gym.Env):
         self._episode_tm_attempts = 0
         self._mart_buy_rewarded_in_ep = False
         self._mart_buy_attempts = 0
+        self._center_heal_macro_attempts = 0
+        self._frontier_advanced_maps = set()
         self._owned_species_in_ep = set(RamReader.get_party_species(ram_post_reset))
         self._prev_party_size_in_ep = RamReader.party_size(info)
         self._last_battle_best_slot = 0
@@ -711,6 +804,11 @@ class PokemonEnv(gym.Env):
         init_y = RamReader.coord(info, "player_y")
         self._explore_reward_per_map  = {}
         self._prev_map_key            = (RamReader.map_bank(info), RamReader.map_id(info))
+        self._spawn_map_rank          = (
+            ProgressManager.POST_POKEDEX_PROGRESSION_RANK.get(self._prev_map_key, 0)
+            if RamReader.has_pokedex(ram_post_reset)
+            else 0
+        )
         self._compass_bounds_per_map  = {
             self._prev_map_key: {"x_min": init_x, "x_max": init_x, "y_min": init_y, "y_max": init_y}
         }
@@ -1020,6 +1118,42 @@ class PokemonEnv(gym.Env):
             elif (
                 not _in_battle_now
                 and not _script_lock
+                and mk_now in ((5, 4), (6, 1))
+                and cur_hp > 0
+                and (
+                    cur_hp / float(max_hp) < 0.85
+                    or any(
+                        info.get(f"p{i}_maxhp", 0) > 0 and info.get(f"p{i}_hp", 0) == 0
+                        for i in range(1, 7)
+                    )
+                )
+                and getattr(self, "_center_heal_macro_attempts", 0) < 2
+            ):
+                self._center_heal_macro_attempts = getattr(self, "_center_heal_macro_attempts", 0) + 1
+                fainted_before_c = sum(
+                    1 for i in range(1, 7)
+                    if info.get(f"p{i}_maxhp", 0) > 0 and info.get(f"p{i}_hp", 0) == 0
+                )
+                healed_ok = self._run_pokecenter_heal_macro()
+                ram_after = self.env.get_ram()
+                RamReader.enrich_info_from_ram(info, ram_after)
+                hp_after_c = RamReader.party_hp(info)
+                fainted_after_c = sum(
+                    1 for i in range(1, 7)
+                    if info.get(f"p{i}_maxhp", 0) > 0 and info.get(f"p{i}_hp", 0) == 0
+                )
+                if healed_ok and (hp_after_c > cur_hp or fainted_after_c < fainted_before_c):
+                    macro_reward += CFG.center_heal_macro_bonus
+                    log.info(
+                        f"[Env {self.env_id}] POKECENTER HEAL MACRO SUCCESS! "
+                        f"hp={cur_hp}->{hp_after_c}, fainted={fainted_before_c}->{fainted_after_c}"
+                    )
+                else:
+                    macro_reward += CFG.wasted_macro_penalty
+                ram_array = ram_after
+            elif (
+                not _in_battle_now
+                and not _script_lock
                 and tms > 0
                 and self._episode_tm_attempts < CFG.max_tm_macro_attempts_per_episode
             ):
@@ -1131,6 +1265,8 @@ class PokemonEnv(gym.Env):
         if map_changed:
             self._steps_in_current_map = 0
             self._prev_map_key = map_key
+            if map_key not in ((5, 4), (6, 1)):
+                self._center_heal_macro_attempts = 0
         elif not _in_battle_now:
             self._steps_in_current_map += 1
 
@@ -1263,6 +1399,21 @@ class PokemonEnv(gym.Env):
                 tile, map_key, include_new_map_bonus=False, script_lock=_script_lock
             )
 
+            spawn_rank = getattr(self, "_spawn_map_rank", 0)
+            cur_rank = ProgressManager.POST_POKEDEX_PROGRESSION_RANK.get(map_key, 0) if has_pokedex_now else 0
+            is_frontier_backtrack = (
+                spawn_rank >= 13
+                and not has_parcel_now
+                and self._strategist.current_goal.priority != "heal"
+                and map_key not in ((5, 4), (6, 1), (5, 3), (6, 0))
+                and (
+                    (0 < cur_rank < spawn_rank)
+                    or (spawn_rank >= 14 and map_key == (3, 41))
+                )
+            )
+            if is_frontier_backtrack and explore_r > 0.0:
+                explore_r *= CFG.backtrack_explore_scale
+
             # [FIX v17-C] Cap diferenciado: interior esgota rápido, exterior é abundante
             cap = CFG.map_explore_cap_interior if is_interior else CFG.map_explore_cap_exterior
             already_earned = self._explore_reward_per_map.get(map_key, 0.0)
@@ -1274,9 +1425,19 @@ class PokemonEnv(gym.Env):
 
             step_reward += self._rewards.add("explore", explore_r)
 
-            if is_new_map:
-                if self._stats.steps >= 2:
-                    map_disc_bonus = CFG.new_map_bonus_route if map_bank == 3 else CFG.new_map_bonus
+            if is_new_map and self._stats.steps >= 2:
+                advanced_maps = getattr(self, "_frontier_advanced_maps", None)
+                if advanced_maps is None:
+                    advanced_maps = set()
+                    self._frontier_advanced_maps = advanced_maps
+                if is_frontier_backtrack:
+                    map_disc_bonus = 0.0
+                elif spawn_rank >= 13 and cur_rank > spawn_rank and map_key not in advanced_maps:
+                    advanced_maps.add(map_key)
+                    map_disc_bonus = CFG.frontier_advance_bonus
+                else:
+                    map_disc_bonus = CFG.new_map_bonus_route if map_bank in (1, 3) else CFG.new_map_bonus
+                if map_disc_bonus > 0.0:
                     step_reward += self._rewards.add("map_disc", map_disc_bonus)
 
             if is_clean_overworld_save_frame and self._steps_in_current_map >= 2:
@@ -1425,7 +1586,7 @@ class PokemonEnv(gym.Env):
             step_reward += self._rewards.add("entry", actual_entry)
             log.debug(f"[Env {self.env_id}] Battle entered! +{actual_entry:.1f} entry bonus")
 
-            if map_bank == 3:
+            if map_bank in (1, 3):
                 n_map_battles = self._stats.map_battles.get(map_key, 0)
                 grind_threshold = 2 if has_parcel_now else 3
                 if n_map_battles >= grind_threshold:

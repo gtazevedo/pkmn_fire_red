@@ -140,9 +140,11 @@ class Config:
     max_explore_reward_per_map: float = 150.0
     stale_map_penalty:          float = 0.0
 
-    # [FIX v31] Reduzido para evitar exploit de oscilar na borda entre mapas
-    new_map_bonus:        float = 5.0
-    new_map_bonus_route:  float = 15.0
+    # [FIX v31 / v32i] Reduzido para evitar exploit de borda; dungeons (bank=1) equiparados a rotas (bank=3)
+    new_map_bonus:           float = 5.0
+    new_map_bonus_route:     float = 15.0
+    frontier_advance_bonus:  float = 30.0
+    backtrack_explore_scale: float = 0.35
 
     # [FIX v15] battle_idle_penalty: -0.05 → -0.01, grace: 120 → 200
     # Punições muito altas geravam fobia de batalhas e colapso na grama.
@@ -211,6 +213,7 @@ class Config:
     potion_trigger_hp_pct:                float = 0.38
     potion_macro_bonus:                   float = 25.0
     mart_buy_bonus:                       float = 80.0
+    center_heal_macro_bonus:              float = 15.0
     super_effective_bonus:                float = 3.0
     flee_trainer_penalty:                 float = -5.0
     flee_trainer_cursor_penalty:          float = -1.0

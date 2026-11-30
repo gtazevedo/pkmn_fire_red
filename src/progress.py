@@ -574,8 +574,8 @@ class EpisodeStats:
                 1.0 + math.log1p(min(n_persistent, 50))
             )
             base_r = CFG.explore_weight * novelty_factor
-            # Bônus extra para tiles em mapas exteriores (routes com grama)
-            if map_key[0] == 3:  # bank=3 = exterior/routes
+            # Bônus extra para tiles em mapas exteriores e dungeons (bank=1, 3)
+            if map_key[0] in (1, 3):  # bank=1 dungeons, bank=3 exterior/routes
                 base_r += CFG.explore_weight_outdoor_bonus * novelty_factor
         else:
             base_r = 0.0
@@ -596,9 +596,9 @@ class EpisodeStats:
         # PWhiddy philosophy: No stale_map_penalty here. If fully explored, just gives 0 points.
 
         if include_new_map_bonus and is_new_map_ever:
-            # [FIX v11-I / v30b] new_map_bonus diferenciado por bank (exterior/route = bank 3)
+            # [FIX v11-I / v30b / v32i] new_map_bonus equiparado para rotas e dungeons (bank 1, 3)
             map_bank = map_key[0]
-            bonus = CFG.new_map_bonus_route if map_bank == 3 else CFG.new_map_bonus
+            bonus = CFG.new_map_bonus_route if map_bank in (1, 3) else CFG.new_map_bonus
             base_r += bonus
 
         return base_r, is_new_map
@@ -639,7 +639,7 @@ class EpisodeStats:
         max_mon_level: Optional[int] = None,
     ) -> float:
         n = self.map_battles.get(self.current_battle_map, self.battles_fought)
-        is_outdoor_route = bool(self.current_battle_map) and self.current_battle_map[0] == 3
+        is_outdoor_route = bool(self.current_battle_map) and self.current_battle_map[0] in (1, 3)
         eff_lvl = max_mon_level if (max_mon_level is not None and max_mon_level > 0) else party_level
         if is_outdoor_route:
             if has_parcel:

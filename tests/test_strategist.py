@@ -1002,3 +1002,45 @@ def test_v32g_forest_no_false_retreat_center_x_alignment_and_anti_switch_halluci
     assert strat.current_goal.priority == "explore"
     assert strat.current_goal.sub_goal == "Win active Pokemon battle"
     strat.close()
+
+
+def test_v32i_pokecenter_tactical_signal_and_viridian_forest_corridor():
+    from src.reader import RamReader
+    import struct
+
+    ram = np.zeros(262144 + 0x6000, dtype=np.uint8)
+    sb1 = 0x025000
+    struct.pack_into("<I", ram, 262144 + 0x5008, 0x02000000 | sb1)
+    ram[sb1 + 0x0FE5] = 0x02  # Pokedex ativa
+
+    strat = Strategist(advisor=RamAdvisor(), async_mode=False)
+    strat._ollama_cooldown_until = 1e18
+
+    # 1. Centro Pokemon (5,4) com HP < 85% ou fainted >= 1 -> center_heal (tactical_signal=1.0); saudavel -> 0.0
+    hurt_pc = {
+        "map_bank": 5, "map_id": 4, "player_x": 7, "player_y": 8, "gMain_callback2": 0x080565B5,
+        "p1_lvl": 9, "p1_hp": 15, "p1_maxhp": 28,
+        "p2_lvl": 4, "p2_hp": 17, "p2_maxhp": 17,
+    }
+    strat.update(hurt_pc, ram, False, 125)
+    assert np.isclose(strat.get_tactical_signal(), 1.0)
+
+    healthy_pc = {**hurt_pc, "p1_hp": 28}
+    strat.update(healthy_pc, ram, False, 125)
+    assert np.isclose(strat.get_tactical_signal(), 0.0)
+
+    # 2. Viridian Forest (1,0): corredor superior (py<=16, px>10) orienta "west"; sul orienta "north"
+    ctx_top = strat.build_context(
+        {"map_bank": 1, "map_id": 0, "player_x": 25, "player_y": 12, "p1_lvl": 9, "p1_hp": 26, "p1_maxhp": 28},
+        ram, False, 125,
+    )
+    g_top = strat._heuristic_goal(ctx_top)
+    assert (g_top.target_map_bank, g_top.target_map_id) == (15, 2)
+    assert g_top.navigation_hint == "west"
+
+    ctx_south = strat.build_context(
+        {"map_bank": 1, "map_id": 0, "player_x": 29, "player_y": 55, "p1_lvl": 9, "p1_hp": 26, "p1_maxhp": 28},
+        ram, False, 125,
+    )
+    assert strat._heuristic_goal(ctx_south).navigation_hint == "north"
+    strat.close()
