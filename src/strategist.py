@@ -13,6 +13,8 @@ import numpy as np
 
 from src.advisor import RamAdvisor
 from src.config import CFG, GOAL_SIZE, log
+from src.kanto_maps import KANTO_LANDMARKS, KantoNavigator
+from src.progress import ProgressManager
 from src.reader import RamReader
 
 PRIORITIES: tuple[str, ...] = ("explore", "heal", "battle_gym", "use_hm")
@@ -149,6 +151,17 @@ class Strategist:
         self._last_battle_phase: str = ""
         self._last_needs_heal: Optional[bool] = None
         self._heal_alignment_available: bool = True
+        self._navigator = KantoNavigator()
+        self._last_nav_distance: Optional[int] = None
+        self._farm_progress_flags: int = 0
+        self._farm_progress_badges: int = 0
+        self._farm_best_rank: int = 0
+        self._map_transition_window: list[tuple[int, int]] = []
+        self._heal_events_since_progress: int = 0
+        self._parcel_heals_count: int = 0
+        self._farm_strikes: int = 0
+        self._farm_penalty_total: float = 0.0
+        self.is_farming_detected: bool = False
 
     @property
     def current_goal(self) -> StrategicGoal:
@@ -199,6 +212,27 @@ class Strategist:
         }
 
     @staticmethod
+    def _upcoming_major_event(
+        map_bank: int,
+        map_id: int,
+        badges: int,
+        has_pokedex: bool,
+        has_parcel: bool,
+        potions: int,
+    ) -> Optional[str]:
+        if has_pokedex and not has_parcel and badges == 0 and potions == 0 and (map_bank, map_id) in ((3, 0), (4, 3), (4, 0)):
+            return "pallet_route1_prep"
+        if has_pokedex and not has_parcel and badges == 0 and (map_bank, map_id) == (3, 1):
+            return "viridian_gary_and_forest"
+        if badges == 0 and (map_bank, map_id) == (3, 2):
+            return "pewter_brock_gym"
+        if badges == 1 and (map_bank, map_id) == (3, 3):
+            return "cerulean_misty_and_nugget"
+        if (map_bank, map_id) in ((3, 5), (3, 6), (3, 10), (3, 7), (3, 8), (3, 9)):
+            return "major_gym_hub"
+        return None
+
+    @staticmethod
     def _compute_needs_center_heal(
         map_bank: int,
         map_id: int,
@@ -212,17 +246,39 @@ class Strategist:
         potions: int = 0,
         max_mon_level: int = 0,
         max_alive_level: int = 0,
+        has_pokedex: bool = False,
+        badges: int = 0,
+        parcel_heals_count: int = 0,
+        heals_since_progress: int = 0,
     ) -> bool:
         if party_hp <= 0 or party_size <= 0:
             return False
         if (map_bank, map_id) in ((5, 4), (6, 1)):
+            if has_parcel and parcel_heals_count >= 1:
+                return fainted_count >= 1 or party_hp_pct < 0.35
             return party_hp_pct < 0.90 or fainted_count >= 1
         if (map_bank, map_id) == (4, 0):
+            if potions == 0 and has_pokedex and not has_parcel:
+                return fainted_count >= 1 or party_hp_pct < 0.75
             return party_hp_pct < 0.60 or fainted_count >= 1
         if has_parcel:
+            if parcel_heals_count >= 1:
+                return fainted_count >= 1 or party_hp_pct < 0.35
             if (map_bank, map_id) == (3, 1) and potions == 0:
                 return party_hp_pct < 0.65 or lead_hp_pct < 0.65 or fainted_count >= 1
             return party_hp_pct < 0.35 or fainted_count >= 1
+        upcoming = Strategist._upcoming_major_event(
+            map_bank, map_id, badges=badges, has_pokedex=has_pokedex, has_parcel=has_parcel, potions=potions
+        )
+        if upcoming is not None:
+            if heals_since_progress >= 2 and fainted_count == 0:
+                return party_hp_pct < 0.55 or lead_hp_pct < 0.50
+            return (
+                fainted_count >= 1
+                or lead_hp_pct < 0.78
+                or (potions == 0 and party_hp_pct < 0.75)
+                or party_hp_pct < 0.65
+            )
         if (map_bank, map_id) in ((3, 1), (3, 2)):
             return (
                 party_hp_pct < 0.60
@@ -277,11 +333,19 @@ class Strategist:
             return "mart_buy", 1.0
         party_hp = int(context.get("party_hp", 0))
         party_hp_pct = float(context.get("party_hp_pct", 1.0))
+        lead_hp_pct = float(context.get("lead_hp_pct", party_hp_pct))
         fainted = int(context.get("fainted_count", 0))
+        parcel_repeat_blocked = bool(
+            context.get("has_oaks_parcel", False)
+            and int(context.get("parcel_heals_count", 0)) >= 1
+            and fainted == 0
+            and party_hp_pct >= 0.35
+        )
         if (
             (bank, mid) in ((5, 4), (6, 1))
             and party_hp > 0
-            and (party_hp_pct < 0.85 or fainted >= 1)
+            and not parcel_repeat_blocked
+            and (party_hp_pct < 0.80 or lead_hp_pct < 0.78 or fainted >= 1)
         ):
             return "center_heal", 1.0
         return "overworld", 0.0
@@ -361,6 +425,13 @@ class Strategist:
             potions=potions,
             max_mon_level=int(pm["max_mon_level"]),
             max_alive_level=int(pm["max_alive_level"]),
+            has_pokedex=has_pokedex,
+            badges=badges,
+            parcel_heals_count=self._parcel_heals_count,
+            heals_since_progress=self._heal_events_since_progress,
+        )
+        upcoming_major_event = self._upcoming_major_event(
+            map_bank, map_id, badges=badges, has_pokedex=has_pokedex, has_parcel=has_parcel, potions=potions
         )
 
         return {
@@ -377,6 +448,8 @@ class Strategist:
             "fainted_count": int(pm["fainted_count"]),
             "injured_count": int(pm["injured_count"]),
             "needs_center_heal": needs_center_heal,
+            "upcoming_major_event": upcoming_major_event,
+            "parcel_heals_count": self._parcel_heals_count,
             "party_hp": party_hp,
             "party_max_hp": party_max_hp,
             "party_hp_pct": round(party_hp_pct, 3),
@@ -441,6 +514,7 @@ class Strategist:
             f"active_hp_pct={context.get('active_hp_pct', context['party_hp_pct'])}, "
             f"fainted={context.get('fainted_count', 0)}, injured={context.get('injured_count', 0)}, "
             f"needs_center_heal={context.get('needs_center_heal', False)}, "
+            f"upcoming_event={context.get('upcoming_major_event') or 'none'}, "
             f"badges={context['badges']}, flags={context['event_flags']}, "
             f"has_oaks_parcel={context['has_oaks_parcel']}, has_pokedex={context.get('has_pokedex', False)}, "
             f"potions={context['potions']}, pokeballs={context['pokeballs']}, money={context['money']}, "
@@ -673,7 +747,22 @@ class Strategist:
             navigation_hint="south",
         )
 
-    def _heuristic_goal(self, context: dict) -> StrategicGoal:
+    def _heuristic_goal(self, context: dict, ram_array=None) -> StrategicGoal:
+        goal = self._heuristic_goal_raw(context)
+        if not context.get("in_battle", False):
+            src_key = (int(context.get("map_bank", 0)), int(context.get("map_id", 0)))
+            tgt_key = (goal.target_map_bank, goal.target_map_id)
+            px = int(context.get("player_x", 0))
+            py = int(context.get("player_y", 0))
+            nav_hint, nav_dist = self._navigator.get_direction_and_distance(
+                ram_array, src_key, px, py, tgt_key, fallback_hint=goal.navigation_hint
+            )
+            self._last_nav_distance = nav_dist
+            if nav_hint != "none":
+                goal.navigation_hint = nav_hint
+        return goal
+
+    def _heuristic_goal_raw(self, context: dict) -> StrategicGoal:
         bank = context["map_bank"]
         mid = context["map_id"]
         hp_pct = context["party_hp_pct"]
@@ -1148,6 +1237,102 @@ class Strategist:
                 )
         return goal
 
+    def _apply_farm_penalty(self, raw_pen: float) -> float:
+        if raw_pen >= 0.0:
+            return 0.0
+        rem = float(CFG.strategist_farm_episode_cap) - float(self._farm_penalty_total)
+        if rem >= 0.0:
+            return 0.0
+        applied = max(float(raw_pen), rem)
+        self._farm_penalty_total += applied
+        return applied
+
+    def get_navigation_distance(self, ram_array, info: dict) -> Optional[int]:
+        if ram_array is None:
+            return None
+        with self._lock:
+            goal = self._current_goal
+        map_key = (RamReader.map_bank(info), RamReader.map_id(info))
+        target_key = (goal.target_map_bank, goal.target_map_id)
+        if (map_key, target_key) not in KANTO_LANDMARKS:
+            return None
+        px, py = RamReader.get_player_coords(ram_array, info)
+        _, nav_dist = self._navigator.get_direction_and_distance(
+            ram_array, map_key, px, py, target_key, fallback_hint=goal.navigation_hint
+        )
+        return nav_dist
+
+    def record_heal_event(
+        self,
+        map_key: tuple[int, int],
+        hp_before: int,
+        hp_after: int,
+        max_hp: int,
+        lead_hp_before_pct: float,
+        fainted_before: int,
+        has_parcel: bool,
+        has_pokedex: bool,
+        badges: int,
+        potions: int,
+    ) -> tuple[bool, float]:
+        if max_hp <= 0 or (hp_after <= hp_before and fainted_before == 0):
+            return False, 0.0
+        prior_pct = hp_before / float(max(1, max_hp))
+        hub_map = {(5, 4): (3, 1), (6, 1): (3, 2), (4, 0): (3, 0)}.get(map_key, map_key)
+        upcoming = self._upcoming_major_event(
+            hub_map[0], hub_map[1], badges=badges, has_pokedex=has_pokedex, has_parcel=has_parcel, potions=potions
+        )
+        is_parcel_repeat = bool(has_parcel and self._parcel_heals_count >= 1 and fainted_before == 0 and prior_pct >= 0.35)
+        genuine_need = (fainted_before >= 1) or (prior_pct < 0.65) or (lead_hp_before_pct < 0.65)
+        pre_event_valid = bool(
+            upcoming is not None
+            and self._heal_events_since_progress == 0
+            and (prior_pct < 0.80 or lead_hp_before_pct < 0.78)
+            and ((hp_after - hp_before) >= max(3, int(max_hp * 0.12)))
+        )
+        is_scratch_repeat = (
+            (not genuine_need and not pre_event_valid)
+            or (self._heal_events_since_progress >= 2 and fainted_before == 0 and prior_pct >= 0.55)
+        )
+        if is_parcel_repeat or is_scratch_repeat:
+            self._farm_strikes += 1
+            self.is_farming_detected = True
+            should_pen = is_parcel_repeat or self._heal_events_since_progress >= 1 or prior_pct >= 0.75
+            pen = self._apply_farm_penalty(CFG.strategist_farm_loop_penalty) if should_pen else 0.0
+            log.info(
+                f"[Strategist] ANTI-FARM: Repeated/unnecessary heal blocked on {map_key} "
+                f"(hp={hp_before}->{hp_after}/{max_hp}, parcel={has_parcel}, "
+                f"heals_since_prog={self._heal_events_since_progress}, pen={pen:.1f})"
+            )
+            return False, pen
+
+        self._heal_events_since_progress += 1
+        if has_parcel and map_key in ((5, 4), (6, 1)):
+            self._parcel_heals_count += 1
+        return True, 0.0
+
+    def record_wild_battle(
+        self,
+        map_key: tuple[int, int],
+        has_parcel: bool,
+        is_backtrack: bool,
+        n_map_battles: int,
+        badges: int,
+        max_mon_lvl: int,
+    ) -> float:
+        parcel_grind = bool(has_parcel and n_map_battles >= 4 and n_map_battles % 2 == 0)
+        backtrack_grind = bool(is_backtrack and not has_parcel and n_map_battles >= 5 and n_map_battles % 2 == 1)
+        if parcel_grind or backtrack_grind:
+            self._farm_strikes += 1
+            self.is_farming_detected = True
+            pen = self._apply_farm_penalty(CFG.strategist_farm_wild_penalty)
+            log.info(
+                f"[Strategist] ANTI-FARM: Repetitive wild battle farming on {map_key} "
+                f"(battles={n_map_battles}, parcel={has_parcel}, backtrack={is_backtrack}, pen={pen:.1f})"
+            )
+            return pen
+        return 0.0
+
     def update(
         self,
         info: dict,
@@ -1168,8 +1353,28 @@ class Strategist:
         party_max_now = RamReader.party_max_hp(info)
         party_hp_pct_now = (party_hp_now / party_max_now) if party_max_now > 0 else 1.0
         has_parcel_now = RamReader.has_oaks_parcel(ram_array) if ram_array is not None else False
+        has_pokedex_now = RamReader.has_pokedex(ram_array) if ram_array is not None else False
+        badges_now = RamReader.badges(info)
+        parcel_changed = (
+            self._last_has_parcel is not None and has_parcel_now != self._last_has_parcel
+        )
         pm_now = self._extract_party_metrics(info, ram_array)
         potions_now = RamReader.get_potions_count(ram_array) if ram_array is not None else 0
+
+        cur_rank = ProgressManager.POST_POKEDEX_PROGRESSION_RANK.get(map_key, 0) if has_pokedex_now else 0
+        if (
+            total_flags > self._farm_progress_flags
+            or badges_now > self._farm_progress_badges
+            or parcel_changed
+            or cur_rank > self._farm_best_rank
+        ):
+            self._farm_progress_flags = max(self._farm_progress_flags, total_flags)
+            self._farm_progress_badges = max(self._farm_progress_badges, badges_now)
+            self._farm_best_rank = max(self._farm_best_rank, cur_rank)
+            self._heal_events_since_progress = 0
+            self._map_transition_window.clear()
+            self.is_farming_detected = False
+
         needs_heal_now = (
             not in_battle
             and self._compute_needs_center_heal(
@@ -1185,6 +1390,10 @@ class Strategist:
                 potions=potions_now,
                 max_mon_level=int(pm_now["max_mon_level"]),
                 max_alive_level=int(pm_now["max_alive_level"]),
+                has_pokedex=has_pokedex_now,
+                badges=badges_now,
+                parcel_heals_count=self._parcel_heals_count,
+                heals_since_progress=self._heal_events_since_progress,
             )
         )
         if party_hp_now > 0 and party_hp_pct_now >= 0.90 and int(pm_now["fainted_count"]) == 0:
@@ -1229,12 +1438,33 @@ class Strategist:
 
         if self._last_map_key is None or map_key != self._last_map_key:
             self._steps_on_current_map = 0
+            if not empty_oak_lab_entry and not in_battle:
+                self._map_transition_window.append(map_key)
+                if len(self._map_transition_window) > 12:
+                    self._map_transition_window.pop(0)
+                if not (needs_heal_now and map_key in ((5, 4), (6, 1), (4, 0))) and not (
+                    party_hp_pct_now < 0.45 or int(pm_now["fainted_count"]) > 0
+                ):
+                    w = self._map_transition_window
+                    loop_found = False
+                    if len(w) >= 6 and w[-6] == w[-4] == w[-2] and w[-5] == w[-3] == w[-1] and w[-1] != w[-2]:
+                        loop_found = True
+                    elif len(w) >= 6 and w[-6:-3] == w[-3:] and len(set(w[-3:])) >= 2:
+                        loop_found = True
+                    elif len(w) >= 8 and w[-8:-4] == w[-4:] and len(set(w[-4:])) >= 2:
+                        loop_found = True
+                    if loop_found:
+                        self._farm_strikes += 1
+                        self.is_farming_detected = True
+                        pen = self._apply_farm_penalty(CFG.strategist_farm_loop_penalty)
+                        alignment_bonus += pen
+                        log.info(
+                            f"[Strategist] ANTI-FARM: Map oscillation loop {w[-6:]} -> pen={pen:.1f}"
+                        )
+                        self._map_transition_window.clear()
         else:
             self._steps_on_current_map += 1
 
-        parcel_changed = (
-            self._last_has_parcel is not None and has_parcel_now != self._last_has_parcel
-        )
         in_pokecenter_heal = needs_heal_now and map_key in ((5, 4), (6, 1))
         need_context = (
             self.should_trigger(map_key, total_flags, in_battle)
@@ -1258,7 +1488,7 @@ class Strategist:
         if self.should_trigger(map_key, total_flags, in_battle) or parcel_changed or phase_changed or health_state_changed:
             if context is None:
                 context = self.build_context(info, ram_array, in_battle, total_flags)
-            fallback = self._heuristic_goal(context)
+            fallback = self._heuristic_goal(context, ram_array=ram_array)
             fallback.issued_on_map = map_key
             with self._lock:
                 self._current_goal = fallback
@@ -1310,6 +1540,19 @@ class Strategist:
                     self._current_goal.navigation_hint,
                 ):
                     self._current_goal = pc_goal
+        elif not in_battle and ram_array is not None:
+            with self._lock:
+                live_goal = self._current_goal
+            tgt_key_live = (live_goal.target_map_bank, live_goal.target_map_id)
+            if (map_key, tgt_key_live) in KANTO_LANDMARKS:
+                px_live, py_live = RamReader.get_player_coords(ram_array, info)
+                bfs_hint, bfs_dist = self._navigator.get_direction_and_distance(
+                    ram_array, map_key, px_live, py_live, tgt_key_live, fallback_hint=live_goal.navigation_hint
+                )
+                self._last_nav_distance = bfs_dist
+                if bfs_hint != "none" and bfs_hint != live_goal.navigation_hint:
+                    with self._lock:
+                        self._current_goal.navigation_hint = bfs_hint
 
         self._last_map_key = map_key
         self._last_flags = total_flags
@@ -1332,6 +1575,20 @@ class Strategist:
         self._rewarded_targets.clear()
         self._visited_maps_ep.clear()
         self._heal_alignment_available = True
+        self._last_nav_distance = None
+        self._farm_progress_flags = self._last_flags
+        self._farm_progress_badges = RamReader.badges(info) if info is not None else 0
+        init_map = (RamReader.map_bank(info), RamReader.map_id(info)) if info is not None else (0, 0)
+        init_dex = RamReader.has_pokedex(ram_array) if ram_array is not None else False
+        self._farm_best_rank = (
+            ProgressManager.POST_POKEDEX_PROGRESSION_RANK.get(init_map, 0) if init_dex else 0
+        )
+        self._map_transition_window.clear()
+        self._heal_events_since_progress = 0
+        self._parcel_heals_count = 0
+        self._farm_strikes = 0
+        self._farm_penalty_total = 0.0
+        self.is_farming_detected = False
         self.queries_count = 0
         self.llm_success_count = 0
         self.goal_alignments = 0
@@ -1341,8 +1598,9 @@ class Strategist:
             if info is not None:
                 map_key = (RamReader.map_bank(info), RamReader.map_id(info))
                 self._visited_maps_ep.add(map_key)
+                self._map_transition_window.append(map_key)
                 context = self.build_context(info, ram_array, False, self._last_flags)
-                goal = self._heuristic_goal(context)
+                goal = self._heuristic_goal(context, ram_array=ram_array)
                 goal.issued_on_map = map_key
                 self._current_goal = goal
                 phase0, sig0 = self._classify_tactical_phase(context)
@@ -1361,6 +1619,8 @@ class Strategist:
             "strategist/llm_success_count": self.llm_success_count,
             "strategist/goal_alignments": self.goal_alignments,
             "strategist/alignment_bonus": self.total_alignment_bonus,
+            "strategist/farm_strikes": self._farm_strikes,
+            "strategist/farm_penalty_total": self._farm_penalty_total,
         }
 
     def close(self) -> None:

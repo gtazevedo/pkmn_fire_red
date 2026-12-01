@@ -1182,3 +1182,102 @@ def test_v32l_pre_gary_heal_threshold_and_llm_heal_hallucination_guard(monkeypat
     assert strat.current_goal.priority == "explore"
     assert "Pewter Center" not in strat.current_goal.sub_goal
     strat.close()
+
+
+def _make_ram_with_map_layout(pw: int, ph: int, blocked_coords: set[tuple[int, int]], ledge_coords: set[tuple[int, int]] = ()):
+    import struct
+
+    border = 7
+    w = pw + 2 * border
+    h = ph + 2 * border
+    ram = np.zeros(262144 + 0x6000, dtype=np.uint8)
+    sb1 = 0x025000
+    struct.pack_into("<I", ram, 262144 + 0x5008, 0x02000000 | sb1)
+    map_off = 0x026000
+    struct.pack_into("<iiI", ram, 262144 + 0x5040, w, h, 0x02000000 | map_off)
+    for gy in range(h):
+        for gx in range(w):
+            tx, ty = gx - border, gy - border
+            if tx < 0 or tx >= pw or ty < 0 or ty >= ph:
+                entry = (1 << 10) | 0x001
+            elif (tx, ty) in ledge_coords:
+                entry = (1 << 10) | 0x087
+            elif (tx, ty) in blocked_coords:
+                entry = (1 << 10) | 0x001
+            else:
+                entry = 0x011
+            struct.pack_into("<H", ram, map_off + 2 * (gy * w + gx), entry)
+    return ram, sb1
+
+
+def test_v32m_kanto_bfs_navigation_pre_event_heal_and_anti_farm():
+    import struct
+    from src.kanto_maps import KantoNavigator
+
+    # 1. Labirinto em S sintetico espelhando Viridian Forest (1,0) -> North Gate (5,9):
+    # Coluna x=12 bloqueada de y=0..11 (aberta em y=12..13); corredor oeste x=5 sobe a (5,9)
+    blocked_vf = {(12, y) for y in range(0, 12)} | {(12, y) for y in range(14, 20)}
+    ram_vf, sb1 = _make_ram_with_map_layout(25, 20, blocked_vf)
+    nav = KantoNavigator()
+    # Em (13, 4) ao lado do muro x=12, oeste esta bloqueado -> BFS manda SOUTH ate a abertura em y=12
+    h1, d1 = nav.get_direction_and_distance(ram_vf, (1, 0), 13, 4, (15, 2))
+    assert h1 == "south" and d1 > 0
+    # Na abertura (13, 12) -> BFS manda WEST para cruzar o muro em x=12
+    h2, d2 = nav.get_direction_and_distance(ram_vf, (1, 0), 13, 12, (15, 2))
+    assert h2 == "west" and 0 < d2 < d1
+    # No corredor oeste (5, 12) -> BFS manda NORTH direto ao North Gate (5, 9)
+    h3, d3 = nav.get_direction_and_distance(ram_vf, (1, 0), 5, 12, (15, 2))
+    assert h3 == "north" and 0 < d3 < d2
+
+    # 2. Pulo de barranco sul (0x087) em Rota 1 (3, 19) -> Pallet (3, 0):
+    ram_r1, _ = _make_ram_with_map_layout(25, 42, blocked_coords=set(), ledge_coords={(x, 20) for x in range(25)})
+    h_r1, d_r1 = nav.get_direction_and_distance(ram_r1, (3, 19), 12, 19, (3, 0))
+    assert h_r1 == "south" and d_r1 is not None and d_r1 > 0
+
+    # 3. Cura pro-ativa pre-evento em Pallet Lab (4, 3) com Pokedex, 0 pocoes, 15/24 HP (62.5% -> Mom (4,0)) e Pewter (3,2)
+    ram_pre = np.zeros(262144 + 0x6000, dtype=np.uint8)
+    struct.pack_into("<I", ram_pre, 262144 + 0x5008, 0x02000000 | sb1)
+    ram_pre[sb1 + 0x0FE5] = 0x02  # Pokedex ativa, 0 potions
+    strat = Strategist(advisor=RamAdvisor(), async_mode=False)
+    strat._ollama_cooldown_until = 1e18
+
+    ctx_lab_124 = strat.build_context(
+        {"map_bank": 4, "map_id": 3, "player_x": 6, "player_y": 5, "badges": 0, "p1_lvl": 7, "p1_hp": 15, "p1_maxhp": 24},
+        ram_pre, False, 124,
+    )
+    assert ctx_lab_124["upcoming_major_event"] == "pallet_route1_prep"
+    assert ctx_lab_124["needs_center_heal"] is True
+    g_lab_heal = strat._heuristic_goal(ctx_lab_124, ram_array=ram_pre)
+    assert g_lab_heal.priority == "heal" and (g_lab_heal.target_map_bank, g_lab_heal.target_map_id) == (3, 0)
+
+    # Em Viridian (3, 1) pre-Gary com 1 Potion e 16/24 HP (66.7%) -> upcoming viridian_gary_and_forest -> PokéCenter (5,4)
+    ctx_vir_pre = strat.build_context(
+        {"map_bank": 3, "map_id": 1, "player_x": 20, "player_y": 28, "badges": 0, "p1_lvl": 10, "p1_hp": 16, "p1_maxhp": 24},
+        ram_pre, False, 125,
+    )
+    assert ctx_vir_pre["upcoming_major_event"] == "viridian_gary_and_forest"
+    assert ctx_vir_pre["needs_center_heal"] is True
+
+    # 4. Detector anti-farm de cura repetida durante Oak's Parcel e arranhoes + loop de mapas + reset ao ganhar flag
+    strat.reset({"map_bank": 5, "map_id": 4, "player_x": 7, "player_y": 4, "badges": 0, "p1_lvl": 7, "p1_hp": 15, "p1_maxhp": 24}, ram_pre)
+    auth1, pen1 = strat.record_heal_event((5, 4), 15, 24, 24, 15 / 24, 0, has_parcel=True, has_pokedex=False, badges=0, potions=0)
+    assert auth1 is True and pen1 == 0.0
+    # 2a cura na mesma viagem com Parcel a 19/24 HP -> bloqueada + penalizada
+    auth2, pen2 = strat.record_heal_event((5, 4), 19, 24, 24, 19 / 24, 0, has_parcel=True, has_pokedex=False, badges=0, potions=0)
+    assert auth2 is False and np.isclose(pen2, CFG.strategist_farm_loop_penalty)
+    assert strat.is_farming_detected is True
+
+    # Oscilacao de mapas (5,4)->(3,1)->(3,19) repetida 2x sem progresso -> penalidade anti-farm
+    strat.reset({"map_bank": 3, "map_id": 1, "player_x": 24, "player_y": 28, "badges": 0, "p1_lvl": 10, "p1_hp": 24, "p1_maxhp": 24}, ram_pre)
+    seq = [(5, 4), (3, 1), (3, 19), (5, 4), (3, 1), (3, 19)]
+    pens = [
+        strat.update({"map_bank": b, "map_id": m, "player_x": 10, "player_y": 10, "p1_lvl": 10, "p1_hp": 24, "p1_maxhp": 24}, ram_pre, False, 125)
+        for b, m in seq
+    ]
+    assert min(pens) <= CFG.strategist_farm_loop_penalty
+    assert strat.is_farming_detected is True
+
+    # Nova Event Flag reseta o alerta de farm
+    strat.update({"map_bank": 3, "map_id": 20, "player_x": 10, "player_y": 70, "p1_lvl": 10, "p1_hp": 24, "p1_maxhp": 24}, ram_pre, False, 126)
+    assert strat.is_farming_detected is False
+    strat.close()

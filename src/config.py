@@ -78,6 +78,9 @@ class Config:
     ollama_timeout_sec:          float = 15.0
     strategist_stagnation_steps: int   = 500
     strategist_goal_bonus:       float = 15.0
+    strategist_farm_loop_penalty: float = -10.0
+    strategist_farm_wild_penalty: float = -8.0
+    strategist_farm_episode_cap:  float = -45.0
     dialog_repeat_penalty:       float = -0.001
 
     # --- training ---

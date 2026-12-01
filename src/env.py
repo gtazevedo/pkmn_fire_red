@@ -589,13 +589,15 @@ class PokemonEnv(gym.Env):
             return False
         log.info(f"[Env {self.env_id}] Executing PokéCenter Heal Macro on {mk0}...")
 
-        # Aguarda eventual animação/warp da porta terminar
+        # Aguarda fade-in / script_lock / callback da porta estabilizarem em overworld
         info_n = info0
         ram_n = ram0
-        for _ in range(8):
-            if not (RamReader.is_script_locked(ram_n) or bool(info_n.get("script_lock", 0))):
+        for _ in range(12):
+            cb2_wait = int(info_n.get("gMain_callback2", 134571445) or 134571445)
+            locked_wait = RamReader.is_script_locked(ram_n) or bool(info_n.get("script_lock", 0))
+            if not locked_wait and cb2_wait == 134571445:
                 break
-            info_n = self._macro_step(None, hold=0, delay=10)
+            info_n = self._macro_step(None, hold=0, delay=8)
             ram_n = self.env.get_ram()
             RamReader.enrich_info_from_ram(info_n, ram_n)
 
@@ -817,6 +819,7 @@ class PokemonEnv(gym.Env):
             self._prev_map_key: {"x_min": init_x, "x_max": init_x, "y_min": init_y, "y_max": init_y}
         }
         self._compass_reward_per_map  = {}
+        self._compass_min_bfs_per_map = {}
         self._ever_left_interior      = False
         self._steps_interior_only     = 0
         self._pending_event_save_flags = 0
@@ -1028,6 +1031,9 @@ class PokemonEnv(gym.Env):
 
         # [FIX v22 / v30b / v32 / v32d] Tactical Macro Execution: troca forçada -> poção (HP ativo) -> captura -> Mart -> TM
         macro_reward = 0.0
+        macro_farm_pen = 0.0
+        macro_heal_recorded = False
+        macro_heal_authorized = True
         if action_name == "TACTICAL_MACRO":
             self._last_macro_info = None
             self._last_macro_frame = None
@@ -1166,7 +1172,8 @@ class PokemonEnv(gym.Env):
                 and mk_now in ((5, 4), (6, 1))
                 and cur_hp > 0
                 and (
-                    cur_hp / float(max_hp) < 0.85
+                    cur_hp / float(max_hp) < 0.80
+                    or (int(info.get("p1_hp", cur_hp) or 0) / float(max(int(info.get("p1_maxhp", max_hp) or 0), 1))) < 0.78
                     or any(
                         info.get(f"p{i}_maxhp", 0) > 0 and info.get(f"p{i}_hp", 0) == 0
                         for i in range(1, 7)
@@ -1179,6 +1186,8 @@ class PokemonEnv(gym.Env):
                     1 for i in range(1, 7)
                     if info.get(f"p{i}_maxhp", 0) > 0 and info.get(f"p{i}_hp", 0) == 0
                 )
+                p1_max_c = max(int(info.get("p1_maxhp", max_hp) or 0), 1)
+                lead_pct_before_c = int(info.get("p1_hp", cur_hp) or 0) / float(p1_max_c)
                 healed_ok = self._run_pokecenter_heal_macro()
                 ram_after = self.env.get_ram()
                 RamReader.enrich_info_from_ram(info, ram_after)
@@ -1194,7 +1203,21 @@ class PokemonEnv(gym.Env):
                     and (cur_hp / float(max_hp)) >= 0.55
                 )
                 if healed_ok and (hp_after_c > cur_hp or fainted_after_c < fainted_before_c):
-                    if not trivial_frontier_retreat_heal:
+                    macro_heal_recorded = True
+                    if hasattr(self._strategist, "record_heal_event"):
+                        macro_heal_authorized, macro_farm_pen = self._strategist.record_heal_event(
+                            map_key=mk_now,
+                            hp_before=cur_hp,
+                            hp_after=hp_after_c,
+                            max_hp=max_hp,
+                            lead_hp_before_pct=lead_pct_before_c,
+                            fainted_before=fainted_before_c,
+                            has_parcel=RamReader.has_oaks_parcel(ram_after),
+                            has_pokedex=RamReader.has_pokedex(ram_after),
+                            badges=RamReader.badges(info),
+                            potions=RamReader.get_potions_count(ram_after),
+                        )
+                    if macro_heal_authorized and not trivial_frontier_retreat_heal:
                         macro_reward += CFG.center_heal_macro_bonus
                     log.info(
                         f"[Env {self.env_id}] POKECENTER HEAL MACRO SUCCESS! "
@@ -1259,6 +1282,8 @@ class PokemonEnv(gym.Env):
         step_reward = 0.0
         # [FIX v22] Recompensa Massiva do Botão Tático (HRL)
         step_reward += self._rewards.add("tactical", macro_reward)
+        if macro_farm_pen < 0.0:
+            step_reward += self._rewards.add("idle_pen", macro_farm_pen)
         
         # [FIX v20] A punição de tempo agora é incondicional.
         # Ficar em diálogos ("Gary wants to battle") gasta tempo e reduz a recompensa.
@@ -1296,15 +1321,40 @@ class PokemonEnv(gym.Env):
         op_lvl_bonus = self._stats.update_max_op_level(info)
         step_reward += self._rewards.add("op_lvl", op_lvl_bonus)
         
+        prior_hp_h = self._stats.last_party_hp
+        prior_lead_pct_h = self._stats.last_lead_hp_pct
+        prior_fainted_h = self._stats.last_fainted_count
         heal_bonus = self._stats.update_heal_reward(info, in_battle=_in_battle_now)
+        heal_map_now = (RamReader.map_bank(info), RamReader.map_id(info))
         if (
             heal_bonus > 0.0
             and not _in_battle_now
-            and (RamReader.map_bank(info), RamReader.map_id(info)) == (5, 4)
+            and heal_map_now == (5, 4)
             and getattr(self, "_spawn_healthy_frontier", False)
             and not getattr(self, "_frontier_party_dropped_crit", False)
         ):
             heal_bonus = 0.0
+        elif heal_bonus > 0.0 and not _in_battle_now and heal_map_now in ((5, 4), (6, 1), (4, 0)):
+            if macro_heal_recorded:
+                if not macro_heal_authorized:
+                    heal_bonus = 0.0
+            elif hasattr(self._strategist, "record_heal_event"):
+                man_auth, man_pen = self._strategist.record_heal_event(
+                    map_key=heal_map_now,
+                    hp_before=prior_hp_h,
+                    hp_after=RamReader.party_hp(info),
+                    max_hp=party_max_hp_now,
+                    lead_hp_before_pct=prior_lead_pct_h,
+                    fainted_before=prior_fainted_h,
+                    has_parcel=RamReader.has_oaks_parcel(ram_array),
+                    has_pokedex=RamReader.has_pokedex(ram_array),
+                    badges=RamReader.badges(info),
+                    potions=RamReader.get_potions_count(ram_array),
+                )
+                if not man_auth:
+                    heal_bonus = 0.0
+                if man_pen < 0.0:
+                    step_reward += self._rewards.add("idle_pen", man_pen)
         step_reward += self._rewards.add("heal", heal_bonus)
         if heal_bonus > 0.0:
             log.info(
@@ -1386,6 +1436,8 @@ class PokemonEnv(gym.Env):
                 self._compass_bounds_per_map.clear()
             if hasattr(self, "_compass_reward_per_map"):
                 self._compass_reward_per_map.clear()
+            if hasattr(self, "_compass_min_bfs_per_map"):
+                self._compass_min_bfs_per_map.clear()
             self._stats.tile_visits.clear()
             self._stats.map_visits = {map_key}
             self._stats.x_min_episode = x
@@ -1541,6 +1593,8 @@ class PokemonEnv(gym.Env):
                 self._compass_bounds_per_map = {}
             if not hasattr(self, "_compass_reward_per_map"):
                 self._compass_reward_per_map = {}
+            if not hasattr(self, "_compass_min_bfs_per_map"):
+                self._compass_min_bfs_per_map = {}
 
             bounds = self._compass_bounds_per_map.get(map_key)
             if bounds is None:
@@ -1553,38 +1607,61 @@ class PokemonEnv(gym.Env):
                 bounds["y_min"] = min(bounds["y_min"], y)
                 bounds["y_max"] = max(bounds["y_max"], y)
 
-            nav_hint = self._strategist.current_goal.navigation_hint
+            cur_goal = self._strategist.current_goal
+            nav_hint = cur_goal.navigation_hint
             self._last_nav_hint = nav_hint
-            if not map_changed and nav_hint in ("north", "south", "east", "west"):
-                delta = 0
+            bfs_dist = (
+                self._strategist.get_navigation_distance(ram_array, info)
+                if hasattr(self._strategist, "get_navigation_distance")
+                else None
+            )
+            compass_delta = 0
+            farming_active = bool(getattr(self._strategist, "is_farming_detected", False))
+            non_parcel_backtrack = bool(is_frontier_backtrack and not is_parcel_detour)
+            if bfs_dist is not None and not non_parcel_backtrack and not farming_active:
+                bfs_key = (map_key, (cur_goal.target_map_bank, cur_goal.target_map_id))
+                prev_best_bfs = self._compass_min_bfs_per_map.get(bfs_key)
+                if prev_best_bfs is None or map_changed:
+                    self._compass_min_bfs_per_map[bfs_key] = (
+                        bfs_dist if prev_best_bfs is None else min(prev_best_bfs, bfs_dist)
+                    )
+                elif bfs_dist < prev_best_bfs:
+                    compass_delta = prev_best_bfs - bfs_dist
+                    self._compass_min_bfs_per_map[bfs_key] = bfs_dist
+            elif (
+                not map_changed
+                and not non_parcel_backtrack
+                and not farming_active
+                and nav_hint in ("north", "south", "east", "west")
+            ):
                 if nav_hint == "south" and y > bounds["y_max"]:
-                    delta = y - bounds["y_max"]
+                    compass_delta = y - bounds["y_max"]
                     bounds["y_max"] = y
                 elif nav_hint == "east" and x > bounds["x_max"]:
-                    delta = x - bounds["x_max"]
+                    compass_delta = x - bounds["x_max"]
                     bounds["x_max"] = x
                 elif nav_hint == "west" and x < bounds["x_min"]:
-                    delta = bounds["x_min"] - x
+                    compass_delta = bounds["x_min"] - x
                     bounds["x_min"] = x
                 elif nav_hint == "north" and y < bounds["y_min"]:
                     # North bonus: y decresce ao ir para norte no FireRed
-                    delta = bounds["y_min"] - y
+                    compass_delta = bounds["y_min"] - y
                     bounds["y_min"] = y
 
-                if delta > 0 and self._stats.tile_visits.get(tile, 0) == 1:
-                    earned_compass = self._compass_reward_per_map.get(map_key, 0.0)
-                    compass_cap = CFG.max_compass_reward_per_map_dungeon if map_bank == 1 else CFG.max_compass_reward_per_map
-                    rem_compass = max(0.0, compass_cap - earned_compass)
-                    if rem_compass > 0.0:
-                        raw_dir_r = min(delta, 3) * CFG.north_bonus_per_tile
-                        dir_r = min(raw_dir_r, rem_compass)
-                        if dir_r > 0.0:
-                            self._compass_reward_per_map[map_key] = earned_compass + dir_r
-                            step_reward += self._rewards.add("milestone", dir_r)
-                            log.debug(
-                                f"[Env {self.env_id}] Compass {nav_hint} progress on {map_key}: "
-                                f"({x},{y}) (+{dir_r:.1f})"
-                            )
+            if compass_delta > 0 and self._stats.tile_visits.get(tile, 0) == 1:
+                earned_compass = self._compass_reward_per_map.get(map_key, 0.0)
+                compass_cap = CFG.max_compass_reward_per_map_dungeon if map_bank == 1 else CFG.max_compass_reward_per_map
+                rem_compass = max(0.0, compass_cap - earned_compass)
+                if rem_compass > 0.0:
+                    raw_dir_r = min(compass_delta, 3) * CFG.north_bonus_per_tile
+                    dir_r = min(raw_dir_r, rem_compass)
+                    if dir_r > 0.0:
+                        self._compass_reward_per_map[map_key] = earned_compass + dir_r
+                        step_reward += self._rewards.add("milestone", dir_r)
+                        log.debug(
+                            f"[Env {self.env_id}] Compass {nav_hint} progress on {map_key}: "
+                            f"({x},{y}) (+{dir_r:.1f})"
+                        )
 
             self._stats.x_min_episode = bounds["x_min"]
             self._stats.x_max_episode = bounds["x_max"]
@@ -1701,6 +1778,17 @@ class PokemonEnv(gym.Env):
 
             if map_bank in (1, 3):
                 n_map_battles = self._stats.map_battles.get(map_key, 0)
+                if is_wild_b and hasattr(self._strategist, "record_wild_battle"):
+                    wild_farm_pen = self._strategist.record_wild_battle(
+                        map_key=map_key,
+                        has_parcel=has_parcel_now,
+                        is_backtrack=self._battle_is_backtrack_wild,
+                        n_map_battles=n_map_battles,
+                        badges=RamReader.badges(info),
+                        max_mon_lvl=max_mon_lvl_now,
+                    )
+                    if wild_farm_pen < 0.0:
+                        step_reward += self._rewards.add("idle_pen", wild_farm_pen)
                 grind_threshold = 2 if has_parcel_now else 3
                 if n_map_battles >= grind_threshold:
                     step_reward += self._rewards.add("idle_pen", CFG.wild_grind_penalty)
