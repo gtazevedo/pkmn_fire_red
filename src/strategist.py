@@ -220,9 +220,16 @@ class Strategist:
         if (map_bank, map_id) == (4, 0):
             return party_hp_pct < 0.60 or fainted_count >= 1
         if has_parcel:
+            if (map_bank, map_id) == (3, 1) and potions == 0:
+                return party_hp_pct < 0.65 or lead_hp_pct < 0.65 or fainted_count >= 1
             return party_hp_pct < 0.35 or fainted_count >= 1
         if (map_bank, map_id) in ((3, 1), (3, 2)):
-            return party_hp_pct < 0.60 or lead_hp_pct < 0.55 or fainted_count >= 1
+            return (
+                party_hp_pct < 0.60
+                or lead_hp_pct < 0.75
+                or (potions == 0 and party_hp_pct < 0.75)
+                or fainted_count >= 1
+            )
         ace_fainted = (fainted_count >= 1 and max_mon_level > 0 and max_alive_level < max_mon_level)
         return (
             party_hp_pct < 0.45
@@ -1052,18 +1059,21 @@ class Strategist:
         goal = self._call_ollama(prompt)
         if goal is not None:
             if fallback_goal is not None:
-                if in_battle:
-                    goal.priority = fallback_goal.priority
-                elif goal.priority == "heal" and not needs_center_heal and hp_pct >= 0.65 and fallback_goal.priority != "heal":
-                    goal.priority = fallback_goal.priority
-
                 goal_target = (goal.target_map_bank, goal.target_map_id)
                 fallback_target = (fallback_goal.target_map_bank, fallback_goal.target_map_id)
                 valid_heal_override = (
-                    goal.priority == "heal"
+                    not in_battle
+                    and fallback_goal.priority != "heal"
+                    and goal.priority == "heal"
                     and (needs_center_heal or hp_pct < 0.55)
-                    and goal_target in ((4, 0), (5, 4), (6, 1), (3, 1), (3, 2), (3, 0))
+                    and goal_target in ((4, 0), (5, 4), (6, 1))
                 )
+                if in_battle:
+                    goal.priority = fallback_goal.priority
+                elif fallback_goal.priority == "heal":
+                    goal.priority = "heal"
+                elif goal.priority == "heal" and not valid_heal_override:
+                    goal.priority = fallback_goal.priority
 
                 if goal.target_map_bank <= 0 and fallback_goal.target_map_bank > 0:
                     goal.target_map_bank = fallback_goal.target_map_bank
@@ -1076,8 +1086,7 @@ class Strategist:
                 elif (
                     fallback_goal.priority == "heal"
                     and not in_battle
-                    and issued_on_map in ((5, 4), (6, 1), (4, 0))
-                    and goal_target != issued_on_map
+                    and goal_target != fallback_target
                 ):
                     goal.target_map_bank = fallback_goal.target_map_bank
                     goal.target_map_id = fallback_goal.target_map_id
@@ -1118,6 +1127,12 @@ class Strategist:
                         in_battle
                         and fallback_goal.priority != "heal"
                         and any(k in sg_low for k in ("choose", "switch", "backup", "potion", "heal", "flee", "rest"))
+                    )
+                    or (
+                        not in_battle
+                        and fallback_goal.priority != "heal"
+                        and not valid_heal_override
+                        and any(k in sg_low for k in ("heal", "rest ", "pewter center", "viridian center"))
                     )
                 ):
                     goal.sub_goal = fallback_goal.sub_goal
@@ -1191,6 +1206,7 @@ class Strategist:
             and map_key != cur_goal.issued_on_map
             and (cur_goal.target_map_bank, cur_goal.target_map_id) == map_key
             and map_key not in ((5, 4), (6, 1))
+            and not (cur_goal.priority == "heal" and map_key not in ((4, 0), (3, 1), (3, 2), (3, 0)))
             and (
                 (map_key not in self._rewarded_targets and map_key not in self._visited_maps_ep)
                 or is_heal_center_arrival

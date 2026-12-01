@@ -1236,3 +1236,192 @@ def test_v32j_pkmn_open_penalty_critical_wild_guard_and_smart_flee(tmp_path):
     heal_before = env._rewards.heal
     env.step(ActionSpace.NAMES.index("A"))
     assert np.isclose(env._rewards.heal - heal_before, CFG.smart_flee_bonus)
+
+
+def test_v32l_frontier_backtrack_combat_heal_guard_parcel_detour_and_unprepared_r22(tmp_path):
+    """Testa penalidade Route 22 despreparado, bloqueio de farm em recuo de Viridian Forest/Parcel e teto de bussola em dungeon."""
+    from src.advisor import RamAdvisor
+    from src.config import CFG, ActionSpace
+    from src.env import PokemonEnv
+    from src.progress import EpisodeStats, ProgressManager, RewardAccumulator
+    from src.strategist import Strategist
+    from src.vision import VisionEngine
+
+    ram = _make_full_ram()
+    sb1 = 0x025560
+    struct.pack_into("<iiI", ram, 262144 + 0x5040, 24, 24, 0x02031000)
+    struct.pack_into("<hh", ram, sb1, 20, 10)
+    ram[sb1 + RamReader._POKEDEX_FLAG_OFFSET] = RamReader._POKEDEX_FLAG_MASK
+
+    # Party espelhando events_125_m15_1_0: Bulbasaur Lv9 25/28 (89%) + Pidgey Lv4 9/17 + Rattata Lv2 4/13 (total 38/58 = 65.5%)
+    p_base = RamReader._PLAYER_PARTY_OFFSET
+    party_specs = [(1, 9, 25, 28), (16, 4, 9, 17), (19, 2, 4, 13)]
+    for idx, (sp, lvl, hp, mhp) in enumerate(party_specs):
+        pb = p_base + idx * RamReader._MON_STRUCT_SIZE
+        struct.pack_into("<H", ram, pb + 32, sp)
+        ram[pb + 84] = lvl
+        struct.pack_into("<HH", ram, pb + 86, hp, mhp)
+
+    b0 = RamReader._BATTLE_MONS_OFFSET
+    b1 = b0 + RamReader._BATTLE_MON_SIZE
+    struct.pack_into("<H", ram, b0 + 0x00, 1)
+    struct.pack_into("<4H", ram, b0 + 0x0C, 33, 0, 0, 0)
+    struct.pack_into("<H", ram, b0 + 0x28, 25)
+    struct.pack_into("<H", ram, b0 + 0x2C, 28)
+    struct.pack_into("<H", ram, b1 + 0x00, 16)
+    struct.pack_into("<H", ram, b1 + 0x28, 16)
+    struct.pack_into("<H", ram, b1 + 0x2C, 16)
+    struct.pack_into("<I", ram, RamReader._BATTLE_TYPE_FLAGS_OFFSET, 0x04)
+
+    class StubRetroEnv:
+        def get_ram(self):
+            return ram
+
+    state = {"bank": 3, "mid": 1, "x": 20, "y": 10, "cb2": 134571445, "in_battle": 0, "e_hp": 16}
+
+    def _set_state(bank: int, mid: int, x: int, y: int, cb2: int = 134571445, in_battle: int = 0, e_hp: int = 16) -> None:
+        state.update({"bank": bank, "mid": mid, "x": x, "y": y, "cb2": cb2, "in_battle": in_battle, "e_hp": e_hp})
+        struct.pack_into("<hh", ram, sb1, x, y)
+        struct.pack_into("<H", ram, b1 + 0x28, e_hp)
+
+    def _make_info():
+        p_vals = [struct.unpack_from("<HH", ram, p_base + i * RamReader._MON_STRUCT_SIZE + 86) for i in range(3)]
+        return {
+            "map_bank": state["bank"], "map_id": state["mid"],
+            "player_x": state["x"], "player_y": state["y"],
+            "gMain_callback2": state["cb2"], "in_battle": state["in_battle"], "script_lock": 0,
+            "badges": 0,
+            "p1_lvl": 9, "p1_hp": p_vals[0][0], "p1_maxhp": p_vals[0][1],
+            "p2_lvl": 4, "p2_hp": p_vals[1][0], "p2_maxhp": p_vals[1][1],
+            "p3_lvl": 2, "p3_hp": p_vals[2][0], "p3_maxhp": p_vals[2][1],
+            "e1_lvl": 4, "e1_hp": state["e_hp"], "e1_maxhp": 16,
+        }
+
+    env = PokemonEnv.__new__(PokemonEnv)
+    env.env_id = 0
+    env._fixed_state_file = None
+    env._enable_stochasticity = False
+    env.env = StubRetroEnv()
+    env._total_steps_ref = [3_000_000]
+    env._cached_total_steps = 3_000_000
+    env._stats = EpisodeStats()
+    env._stats.reset(_make_info(), ram_array=ram)
+    env._stats.max_enemy_lvl_ever = 4
+    env._rewards = RewardAccumulator()
+    env._advisor = RamAdvisor()
+    env._strategist = Strategist(advisor=env._advisor, async_mode=False)
+    env._strategist._ollama_cooldown_until = 1e18
+    env._strategist.update = lambda *a, **kw: 0.0
+    env._progress = ProgressManager(progress_dir=str(tmp_path), state_file="/tmp/Start.state.gz")
+    env._vision = VisionEngine()
+    env._episode_num = 1
+    env._farm_ratio_threshold = 0.90
+    env._map_history = []
+    env._last_map_transition_step = 0
+    env._stairs_loop_count = 0
+    env._explore_reward_per_map = {}
+    env._prev_map_key = (3, 1)
+    env._compass_bounds_per_map = {(3, 1): {"x_min": 20, "x_max": 20, "y_min": 10, "y_max": 10}}
+    env._compass_reward_per_map = {}
+    env._ever_left_interior = True
+    env._steps_interior_only = 0
+    env._battle_screenshot_saved = True
+    env._had_parcel_in_ep = False
+    env._had_teachy_tv_in_ep = False
+    env._parcel_delivered_in_ep = False
+    env._battle_potion_attempts = 0
+    env._battle_potion_cooldown = 0
+    env._battle_capture_attempts = 0
+    env._battle_capture_cooldown = 0
+    env._episode_tm_attempts = 0
+    env._mart_buy_rewarded_in_ep = False
+    env._mart_buy_attempts = 0
+    env._center_heal_macro_attempts = 0
+    env._spawn_map_rank = 15  # Viridian Forest frontier
+    env._spawn_healthy_frontier = True
+    env._frontier_party_dropped_crit = False
+    env._battle_is_backtrack_wild = False
+    env._route22_unprepared_penalized = False
+    env._frontier_advanced_maps = set()
+    env._owned_species_in_ep = {1, 16, 19}
+    env._prev_party_size_in_ep = 3
+    env._last_battle_best_slot = 0
+    env._last_battle_best_mult = 1.0
+    env._last_was_trainer_battle = False
+    env._battle_captured_this_battle = False
+    env._last_overworld_tile = ()
+    env._pending_event_save_flags = 0
+    env._steps_in_current_map = 5
+    env._last_overworld_move_action = None
+    env._last_script_lock = False
+    env._last_cb2 = 134571445
+    env._battle_switch_cooldown = 0
+    env._battle_active_key = None
+    env._battle_active_hp_prev = 0
+    env._battle_voluntary_switches_no_dmg = 0
+    env._battle_dmg_at_last_switch = 0
+    env._smart_flee_rewarded_since_heal = False
+    env._battle_entered_critical_wild = False
+    env._last_nav_hint = "none"
+    env._run_action = lambda act: (
+        np.zeros((160, 240, 3), dtype=np.uint8),
+        np.zeros((84, 84, 1), dtype=np.uint8),
+        _make_info(),
+    )
+
+    # 1. Recuar da fronteira saudavel para PokeCenter (5,4) em 38/58 -> nao paga bonus gratis de cura/macro
+    def fake_heal_macro():
+        struct.pack_into("<HH", ram, p_base + 86, 28, 28)
+        struct.pack_into("<HH", ram, p_base + RamReader._MON_STRUCT_SIZE + 86, 17, 17)
+        struct.pack_into("<HH", ram, p_base + 2 * RamReader._MON_STRUCT_SIZE + 86, 13, 13)
+        env._last_macro_info = _make_info()
+        return True
+
+    _set_state(5, 4, 7, 8)
+    env._run_pokecenter_heal_macro = fake_heal_macro
+    env.step(ActionSpace.NAMES.index("TACTICAL_MACRO"))
+    assert env._rewards.tactical == 0.0
+    assert env._rewards.heal == 0.0
+
+    # 2. Entrar em Route 22 (3,41) com lead < 70% (14/28) sem cura -> paga unprepared_route22_penalty (-15.0)
+    struct.pack_into("<HH", ram, p_base + 86, 14, 28)
+    _set_state(3, 1, 20, 10)
+    env.step(ActionSpace.NAMES.index("LEFT"))
+    idle_before_r22 = env._rewards.idle_pen
+    _set_state(3, 41, 35, 9)
+    env.step(ActionSpace.NAMES.index("LEFT"))
+    assert np.isclose(env._rewards.idle_pen - idle_before_r22, CFG.unprepared_route22_penalty)
+
+    # 3. Batalha selvagem em recuo em (3,41) escala vitoria e First Strike por backtrack_combat_scale (0.20x)
+    _set_state(3, 41, 34, 9, cb2=0x08011101, in_battle=1, e_hp=16)
+    env.step(ActionSpace.NAMES.index("A"))
+    assert env._battle_is_backtrack_wild is True
+    vic_before = env._rewards.victory
+    dmg_before = env._rewards.damage
+    _set_state(3, 41, 34, 9, cb2=0x08011101, in_battle=1, e_hp=0)
+    env.step(ActionSpace.NAMES.index("A"))
+    assert np.isclose(env._rewards.victory - vic_before, CFG.victory_bonus * CFG.backtrack_combat_scale)
+    assert np.isclose(env._rewards.damage - dmg_before, (CFG.hp_pct_scale + CFG.first_strike_bonus) * CFG.backtrack_combat_scale)
+
+    # 4. Bussola em dungeon bank=1 tem teto maior (80.0 vs 40.0)
+    _set_state(3, 41, 34, 9, cb2=134571445, in_battle=0, e_hp=0)
+    env.step(ActionSpace.NAMES.index("A"))
+    _set_state(1, 0, 29, 70)
+    env._strategist._current_goal.navigation_hint = "north"
+    env.step(ActionSpace.NAMES.index("UP"))
+    for step_i in range(1, 22):
+        _set_state(1, 0, 29, 70 - 3 * step_i)
+        env.step(ActionSpace.NAMES.index("UP"))
+    assert env._compass_reward_per_map[(1, 0)] > CFG.max_compass_reward_per_map
+    assert env._compass_reward_per_map[(1, 0)] <= CFG.max_compass_reward_per_map_dungeon + 1e-6
+
+    # 5. Desvio com Oak's Parcel em Route 22 (3,41) reduz explore para backtrack_explore_scale e zera map_disc
+    env._spawn_map_rank = 0
+    env._had_parcel_in_ep = True
+    struct.pack_into("<HH", ram, sb1 + 0x03B8, 349, 1)
+    env._strategist._current_goal.navigation_hint = "none"
+    env._rewards.reset()
+    _set_state(3, 41, 32, 9)
+    env.step(ActionSpace.NAMES.index("LEFT"))
+    assert env._rewards.map_disc == 0.0
+    assert env._rewards.explore <= (CFG.explore_weight + CFG.explore_weight_outdoor_bonus) * CFG.backtrack_explore_scale + 1e-6

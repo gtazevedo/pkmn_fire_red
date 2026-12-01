@@ -831,6 +831,24 @@ class PokemonEnv(gym.Env):
         self._battle_dmg_at_last_switch = 0
         self._smart_flee_rewarded_since_heal = False
         self._battle_entered_critical_wild = False
+        self._battle_is_backtrack_wild = False
+        self._route22_unprepared_penalized = False
+        init_party_hp = RamReader.party_hp(info)
+        init_party_max = RamReader.party_max_hp(info)
+        init_party_pct = (init_party_hp / float(init_party_max)) if init_party_max > 0 else 1.0
+        init_p1_max = int(info.get("p1_maxhp", init_party_max) or 0)
+        init_lead_pct = (int(info.get("p1_hp", init_party_hp) or 0) / float(init_p1_max)) if init_p1_max > 0 else 1.0
+        init_fainted = sum(
+            1 for i in range(1, 7)
+            if info.get(f"p{i}_maxhp", 0) > 0 and info.get(f"p{i}_hp", 0) == 0
+        )
+        self._spawn_healthy_frontier = bool(
+            self._spawn_map_rank >= 14
+            and init_fainted == 0
+            and init_lead_pct >= 0.75
+            and init_party_pct >= 0.55
+        )
+        self._frontier_party_dropped_crit = False
         self._last_nav_hint           = self._strategist.current_goal.navigation_hint
 
         log.debug(
@@ -987,6 +1005,7 @@ class PokemonEnv(gym.Env):
             self._battle_voluntary_switches_no_dmg = 0
             self._battle_dmg_at_last_switch = 0
             self._battle_entered_critical_wild = False
+            self._battle_is_backtrack_wild = False
             self._last_battle_best_slot = 0
             self._last_battle_best_mult = 1.0
         else:
@@ -1130,7 +1149,9 @@ class PokemonEnv(gym.Env):
                 balls_after = RamReader.get_pokeballs_count(ram_after)
                 money_after = RamReader.get_money(ram_after)
                 if (potions_after > potions or balls_after > balls) and money_after <= money_now:
-                    if not self._mart_buy_rewarded_in_ep:
+                    if not self._mart_buy_rewarded_in_ep and not (
+                        getattr(self, "_spawn_healthy_frontier", False) and potions >= 1 and balls >= 1
+                    ):
                         macro_reward += CFG.mart_buy_bonus
                         self._mart_buy_rewarded_in_ep = True
                     log.info(
@@ -1166,8 +1187,15 @@ class PokemonEnv(gym.Env):
                     1 for i in range(1, 7)
                     if info.get(f"p{i}_maxhp", 0) > 0 and info.get(f"p{i}_hp", 0) == 0
                 )
+                trivial_frontier_retreat_heal = bool(
+                    getattr(self, "_spawn_healthy_frontier", False)
+                    and not getattr(self, "_frontier_party_dropped_crit", False)
+                    and fainted_before_c == 0
+                    and (cur_hp / float(max_hp)) >= 0.55
+                )
                 if healed_ok and (hp_after_c > cur_hp or fainted_after_c < fainted_before_c):
-                    macro_reward += CFG.center_heal_macro_bonus
+                    if not trivial_frontier_retreat_heal:
+                        macro_reward += CFG.center_heal_macro_bonus
                     log.info(
                         f"[Env {self.env_id}] POKECENTER HEAL MACRO SUCCESS! "
                         f"hp={cur_hp}->{hp_after_c}, fainted={fainted_before_c}->{fainted_after_c}"
@@ -1242,6 +1270,14 @@ class PokemonEnv(gym.Env):
             info.get(f"p{i}_maxhp", 0) > 0 and info.get(f"p{i}_hp", 0) == 0
             for i in range(1, 7)
         )
+        p1_hp_now = int(info.get("p1_hp", RamReader.party_hp(info)) or 0)
+        p1_max_now = max(int(info.get("p1_maxhp", party_max_hp_now) or 0), 1)
+        lead_hp_pct_now = p1_hp_now / float(p1_max_now)
+        if party_max_hp_now > 0:
+            if has_fainted_now or lead_hp_pct_now < 0.55 or party_hp_pct_now < 0.50:
+                self._frontier_party_dropped_crit = True
+            if party_hp_pct_now >= 0.85 and not has_fainted_now:
+                self._route22_unprepared_penalized = False
         text_bonus      = self._advisor.update(
             _in_battle_now,
             _script_lock,
@@ -1261,6 +1297,14 @@ class PokemonEnv(gym.Env):
         step_reward += self._rewards.add("op_lvl", op_lvl_bonus)
         
         heal_bonus = self._stats.update_heal_reward(info, in_battle=_in_battle_now)
+        if (
+            heal_bonus > 0.0
+            and not _in_battle_now
+            and (RamReader.map_bank(info), RamReader.map_id(info)) == (5, 4)
+            and getattr(self, "_spawn_healthy_frontier", False)
+            and not getattr(self, "_frontier_party_dropped_crit", False)
+        ):
+            heal_bonus = 0.0
         step_reward += self._rewards.add("heal", heal_bonus)
         if heal_bonus > 0.0:
             log.info(
@@ -1291,6 +1335,24 @@ class PokemonEnv(gym.Env):
             self._prev_map_key = map_key
             if map_key not in ((5, 4), (6, 1)):
                 self._center_heal_macro_attempts = 0
+            if (
+                map_key == (3, 41)
+                and RamReader.badges(info) == 0
+                and not _in_battle_now
+                and not getattr(self, "_route22_unprepared_penalized", False)
+                and party_max_hp_now > 0
+                and (
+                    has_fainted_now
+                    or lead_hp_pct_now < 0.70
+                    or (RamReader.get_potions_count(ram_array) == 0 and party_hp_pct_now < 0.65)
+                )
+            ):
+                self._route22_unprepared_penalized = True
+                step_reward += self._rewards.add("idle_pen", CFG.unprepared_route22_penalty)
+                log.info(
+                    f"[Env {self.env_id}] UNPREPARED ROUTE 22 ENTRY PENALTY {CFG.unprepared_route22_penalty:.1f} "
+                    f"(hp={RamReader.party_hp(info)}/{party_max_hp_now}, lead={lead_hp_pct_now:.0%}, fainted={int(has_fainted_now)})"
+                )
         elif not _in_battle_now:
             self._steps_in_current_map += 1
 
@@ -1425,7 +1487,8 @@ class PokemonEnv(gym.Env):
 
             spawn_rank = getattr(self, "_spawn_map_rank", 0)
             cur_rank = ProgressManager.POST_POKEDEX_PROGRESSION_RANK.get(map_key, 0) if has_pokedex_now else 0
-            is_frontier_backtrack = (
+            is_parcel_detour = bool(has_parcel_now and map_key in ((3, 41), (3, 20), (15, 0), (1, 0)))
+            is_frontier_backtrack = is_parcel_detour or (
                 spawn_rank >= 13
                 and not has_parcel_now
                 and self._strategist.current_goal.priority != "heal"
@@ -1510,7 +1573,8 @@ class PokemonEnv(gym.Env):
 
                 if delta > 0 and self._stats.tile_visits.get(tile, 0) == 1:
                     earned_compass = self._compass_reward_per_map.get(map_key, 0.0)
-                    rem_compass = max(0.0, CFG.max_compass_reward_per_map - earned_compass)
+                    compass_cap = CFG.max_compass_reward_per_map_dungeon if map_bank == 1 else CFG.max_compass_reward_per_map
+                    rem_compass = max(0.0, compass_cap - earned_compass)
                     if rem_compass > 0.0:
                         raw_dir_r = min(delta, 3) * CFG.north_bonus_per_tile
                         dir_r = min(raw_dir_r, rem_compass)
@@ -1568,6 +1632,9 @@ class PokemonEnv(gym.Env):
         if getattr(self, "_battle_entered_critical_wild", False):
             dmg_reward *= 0.20
             vic_bonus *= 0.20
+        elif getattr(self, "_battle_is_backtrack_wild", False):
+            dmg_reward *= CFG.backtrack_combat_scale
+            vic_bonus *= CFG.backtrack_combat_scale
         step_reward += self._rewards.add("damage", dmg_reward)
 
         if _in_battle_now and _cb2 == 0x08011101 and ram_array is not None:
@@ -1605,6 +1672,25 @@ class PokemonEnv(gym.Env):
 
         if is_new_battle:
             self._battle_captured_this_battle = False
+            spawn_rank_b = getattr(self, "_spawn_map_rank", 0)
+            cur_rank_b = ProgressManager.POST_POKEDEX_PROGRESSION_RANK.get(map_key, 0) if has_pokedex_now else 0
+            is_parcel_detour_b = bool(has_parcel_now and map_key in ((3, 41), (3, 20), (15, 0), (1, 0)))
+            is_wild_b = (ram_array is None or not RamReader.is_trainer_battle(ram_array))
+            if is_wild_b and (
+                is_parcel_detour_b
+                or (
+                    spawn_rank_b >= 13
+                    and not has_parcel_now
+                    and (
+                        (0 < cur_rank_b < spawn_rank_b)
+                        or (spawn_rank_b >= 14 and map_key == (3, 41))
+                        or (map_key == (3, 41) and max_mon_lvl_now < 11)
+                    )
+                )
+            ):
+                self._battle_is_backtrack_wild = True
+            else:
+                self._battle_is_backtrack_wild = False
             if tile in self._stats.whiteout_tile_cooldown and self._stats.whiteout_tile_cooldown[tile] > 0:
                 actual_entry = CFG.entry_bonus_revisit  # 0.0
                 log.debug(f"[Env {self.env_id}] Entry suppressed (whiteout cooldown)")
@@ -1662,6 +1748,8 @@ class PokemonEnv(gym.Env):
         )
         if _in_battle_now and getattr(self, "_battle_entered_critical_wild", False):
             battle_fatigue = min(battle_fatigue, 0.20)
+        elif _in_battle_now and getattr(self, "_battle_is_backtrack_wild", False):
+            battle_fatigue = min(battle_fatigue, CFG.backtrack_combat_scale)
         if (
             _in_battle_now
             and self._stats.current_battle_damage > 0

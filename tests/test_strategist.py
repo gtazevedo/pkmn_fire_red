@@ -1092,3 +1092,93 @@ def test_advisor_rejects_pokemon_nickname_prompts_in_lab_and_capture():
     assert adv._current_situation == adv.SIT_YES_NO
     assert adv._yes_no_rec_action == adv.B_IDX
     assert np.isclose(rew_cap_b, adv.YES_NO_BONUS)
+
+
+def test_v32l_pre_gary_heal_threshold_and_llm_heal_hallucination_guard(monkeypatch):
+    import struct
+
+    ram = np.zeros(262144 + 0x6000, dtype=np.uint8)
+    sb1 = 0x025000
+    struct.pack_into("<I", ram, 262144 + 0x5008, 0x02000000 | sb1)
+    ram[sb1 + 0x0FE5] = 0x02  # Pokedex ativa, 0 potions
+
+    strat = Strategist(advisor=RamAdvisor(), async_mode=False)
+
+    # 1. Viridian (3,1) com lead a 66.7% HP (16/24) ou 0 pocoes a 68% -> pede cura no Center (5,4)
+    hurt_pre_gary = {
+        "map_bank": 3, "map_id": 1, "player_x": 20, "player_y": 28, "badges": 0,
+        "p1_lvl": 9, "p1_hp": 16, "p1_maxhp": 24,
+    }
+    ctx_vir = strat.build_context(hurt_pre_gary, ram, False, 125)
+    assert ctx_vir["needs_center_heal"] is True
+    g_vir = strat._heuristic_goal(ctx_vir)
+    assert (g_vir.target_map_bank, g_vir.target_map_id) == (5, 4)
+
+    # Com Oak's Parcel em Viridian (3,1), 0 pocoes e 62.5% HP -> tambem pede cura antes de voltar a Rota 1
+    struct.pack_into("<HH", ram, sb1 + 0x03B8, 349, 1)
+    ctx_parcel = strat.build_context({**hurt_pre_gary, "p1_hp": 15}, ram, False, 121)
+    assert ctx_parcel["needs_center_heal"] is True
+    g_parcel = strat._heuristic_goal(ctx_parcel)
+    assert (g_parcel.target_map_bank, g_parcel.target_map_id) == (5, 4)
+    struct.pack_into("<HH", ram, sb1 + 0x03B8, 0, 0)
+
+    class FakeResp:
+        def __init__(self, payload: bytes):
+            self._buf = io.BytesIO(payload)
+        def read(self):
+            return self._buf.read()
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+
+    # 2. Mock LLM tentando mandar de (3,1) para (3,19) com priority="heal" -> travado em (5,4) PokeCenter!
+    monkeypatch.setattr(
+        "urllib.request.urlopen",
+        lambda req, timeout=None: FakeResp(
+            json.dumps({
+                "response": json.dumps({
+                    "sub_goal": "Heal injured party members",
+                    "target_map_bank": 3,
+                    "target_map_id": 19,
+                    "priority": "heal",
+                    "navigation_hint": "south",
+                })
+            }).encode("utf-8")
+        ),
+    )
+    strat.reset(hurt_pre_gary, ram)
+    strat._ollama_cooldown_until = 0.0
+    strat.update({**hurt_pre_gary, "player_x": 26, "player_y": 27}, ram, False, 125)
+    assert (strat.current_goal.target_map_bank, strat.current_goal.target_map_id) == (5, 4)
+    assert strat.current_goal.priority == "heal"
+
+    # 3. Alinhamento em rota selvagem (3,19) nunca paga bonus quando meta vigente e "heal"
+    b_wild_route_heal = strat.update(
+        {"map_bank": 3, "map_id": 19, "player_x": 10, "player_y": 2, "p1_lvl": 9, "p1_hp": 16, "p1_maxhp": 24},
+        ram, False, 125,
+    )
+    assert b_wild_route_heal == 0.0
+
+    # 4. Mock LLM alucinando "Go to Pewter Center" no quarto (4,1) com HP cheio -> limpo pelo fallback
+    monkeypatch.setattr(
+        "urllib.request.urlopen",
+        lambda req, timeout=None: FakeResp(
+            json.dumps({
+                "response": json.dumps({
+                    "sub_goal": "Go to Pewter Center",
+                    "target_map_bank": 4,
+                    "target_map_id": 0,
+                    "priority": "heal",
+                    "navigation_hint": "east",
+                })
+            }).encode("utf-8")
+        ),
+    )
+    healthy_room = {"map_bank": 4, "map_id": 1, "player_x": 5, "player_y": 4, "p1_lvl": 5, "p1_hp": 20, "p1_maxhp": 20}
+    strat.reset(healthy_room, ram)
+    strat._ollama_cooldown_until = 0.0
+    strat.update({**healthy_room, "player_x": 6}, ram, False, 112)
+    assert strat.current_goal.priority == "explore"
+    assert "Pewter Center" not in strat.current_goal.sub_goal
+    strat.close()

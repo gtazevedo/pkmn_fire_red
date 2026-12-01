@@ -143,8 +143,9 @@ class Config:
     # [FIX v31 / v32i] Reduzido para evitar exploit de borda; dungeons (bank=1) equiparados a rotas (bank=3)
     new_map_bonus:           float = 5.0
     new_map_bonus_route:     float = 15.0
-    frontier_advance_bonus:  float = 30.0
-    backtrack_explore_scale: float = 0.35
+    frontier_advance_bonus:  float = 80.0
+    backtrack_explore_scale: float = 0.05
+    backtrack_combat_scale:  float = 0.20
 
     # [FIX v15] battle_idle_penalty: -0.05 → -0.01, grace: 120 → 200
     # Punições muito altas geravam fobia de batalhas e colapso na grama.
@@ -178,11 +179,12 @@ class Config:
     battle_b_threshold:   int   = 999  # Disable b penalty
     
     # [FIX v31 / v32d] Whiteout reforçado (-30) e guarda anti-entrada suicida em grama (<35% HP e 0 Poções)
-    whiteout_penalty:          float = -30.0
+    whiteout_penalty:          float = -60.0
     whiteout_idle_multiplier:  float = 0.0
     terminate_on_whiteout:     bool  = True
     wild_grind_penalty:        float = 0.0
     low_hp_battle_penalty:     float = -25.0
+    unprepared_route22_penalty: float = -15.0
 
     # [FIX v12-B / v13-A] Anti-farming: threshold RANDOMIZADO por episódio
     # v12 usava 0.60 fixo → agente calibrou farming em exatamente 0.60.
@@ -243,8 +245,9 @@ class Config:
     stuck_penalty:        float = -0.08
 
     # Bússola direcional alinhada ao sub-objetivo N/S/L/O (monotônica e limitada por mapa)
-    north_bonus_per_tile:       float = 1.0
-    max_compass_reward_per_map: float = 40.0
+    north_bonus_per_tile:            float = 1.0
+    max_compass_reward_per_map:      float = 40.0
+    max_compass_reward_per_map_dungeon: float = 80.0
 
     # [FIX v17] Incentivos positivos para sair da casa (substitui v16 punições)
     # Cap diferenciado: mapas interiores (bank=4) esgotam rápido, exterior equilibrado
