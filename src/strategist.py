@@ -262,11 +262,17 @@ class Strategist:
                 return fainted_count >= 1 or party_hp_pct < 0.75
             return party_hp_pct < 0.60 or fainted_count >= 1
         if has_parcel:
-            if parcel_heals_count >= 1:
-                return fainted_count >= 1 or party_hp_pct < 0.35
-            if (map_bank, map_id) == (3, 1) and potions == 0:
-                return party_hp_pct < 0.65 or lead_hp_pct < 0.65 or fainted_count >= 1
-            return party_hp_pct < 0.35 or fainted_count >= 1
+            if fainted_count >= 1 or party_hp_pct < 0.25:
+                return not (parcel_heals_count >= 1 and fainted_count == 0)
+            return False
+        ace_fainted = (fainted_count >= 1 and max_mon_level > 0 and max_alive_level < max_mon_level)
+        if (map_bank, map_id) == (1, 0):
+            return (
+                party_hp_pct < 0.25
+                or ace_fainted
+                or (lead_hp_pct < 0.36 and party_hp_pct < 0.42)
+                or (fainted_count >= 2 and party_hp_pct < 0.45)
+            )
         upcoming = Strategist._upcoming_major_event(
             map_bank, map_id, badges=badges, has_pokedex=has_pokedex, has_parcel=has_parcel, potions=potions
         )
@@ -286,7 +292,6 @@ class Strategist:
                 or (potions == 0 and party_hp_pct < 0.75)
                 or fainted_count >= 1
             )
-        ace_fainted = (fainted_count >= 1 and max_mon_level > 0 and max_alive_level < max_mon_level)
         return (
             party_hp_pct < 0.45
             or lead_hp_pct < 0.38
@@ -1278,6 +1283,18 @@ class Strategist:
         if max_hp <= 0 or (hp_after <= hp_before and fainted_before == 0):
             return False, 0.0
         prior_pct = hp_before / float(max(1, max_hp))
+        if (
+            self._farm_best_rank >= 15
+            and map_key == (5, 4)
+            and not has_parcel
+            and fainted_before == 0
+            and prior_pct >= 0.40
+        ):
+            log.info(
+                f"[Strategist] Non-punitive dungeon backtrack heal suppressed on {map_key} "
+                f"(best_rank={self._farm_best_rank}, hp={hp_before}/{max_hp})"
+            )
+            return False, 0.0
         hub_map = {(5, 4): (3, 1), (6, 1): (3, 2), (4, 0): (3, 0)}.get(map_key, map_key)
         upcoming = self._upcoming_major_event(
             hub_map[0], hub_map[1], badges=badges, has_pokedex=has_pokedex, has_parcel=has_parcel, potions=potions

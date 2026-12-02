@@ -57,6 +57,12 @@ class RamReader:
     _POKEDEX_FLAG_MASK = 1 << (0x829 & 7)         # 0x02
     _HIDE_OAK_LAB_FLAG_OFFSET = 0x0EE0 + (0x02B >> 3)  # 0x0EE5 (FLAG_HIDE_OAK_IN_HIS_LAB = 0x02B)
     _HIDE_OAK_LAB_FLAG_MASK = 1 << (0x02B & 7)        # 0x08
+    # Faixas voláteis no FireRed (0x000..0x01F temp mapa, 0x3E8..0x3FF script/PokéCenter, 0x800..0x81F transitórias)
+    _VOLATILE_FLAG_BYTE_RANGES: tuple[tuple[int, int], ...] = (
+        (0x00, 0x04),
+        (0x7D, 0x80),
+        (0x100, 0x104),
+    )
 
     @staticmethod
     def _clamp(val, lo: int, hi: int) -> int:
@@ -159,7 +165,8 @@ class RamReader:
     @classmethod
     def event_flags_sum(cls, ram_array) -> int:
         """
-        Lê o bloco de Event Flags (offset 0x0EE0) e soma todos os bits ligados.
+        Lê o bloco de Event Flags (offset 0x0EE0) e soma apenas flags permanentes,
+        ignorando faixas temporárias/voláteis do FireRed.
         """
         wram_offset = cls.get_saveblock1_ptr(ram_array)
         if wram_offset == 0:
@@ -172,10 +179,12 @@ class RamReader:
             return 0
             
         flags_block = ram_array[flags_start:flags_end]
+        volatile_ranges = cls._VOLATILE_FLAG_BYTE_RANGES
         
-        # Conta a quantidade de bits '1' no bloco inteiro
         total_flags = 0
-        for byte in flags_block:
+        for byte_idx, byte in enumerate(flags_block):
+            if any(lo <= byte_idx < hi for lo, hi in volatile_ranges):
+                continue
             total_flags += byte.bit_count()
             
         return total_flags

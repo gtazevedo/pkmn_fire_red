@@ -107,6 +107,7 @@ class PokemonEnv(gym.Env):
         self._battle_switch_cooldown: int = 0
         self._battle_active_key: Optional[tuple[int, int]] = None
         self._battle_active_hp_prev: int = 0
+        self._battle_active_max_hp_prev: int = 0
         self._battle_voluntary_switches_no_dmg: int = 0
         self._battle_dmg_at_last_switch: int = 0
         self._smart_flee_rewarded_since_heal: bool = False
@@ -830,6 +831,7 @@ class PokemonEnv(gym.Env):
         self._battle_switch_cooldown  = 0
         self._battle_active_key       = None
         self._battle_active_hp_prev   = 0
+        self._battle_active_max_hp_prev = 0
         self._battle_voluntary_switches_no_dmg = 0
         self._battle_dmg_at_last_switch = 0
         self._smart_flee_rewarded_since_heal = False
@@ -1005,6 +1007,7 @@ class PokemonEnv(gym.Env):
             self._battle_switch_cooldown = 0
             self._battle_active_key = None
             self._battle_active_hp_prev = 0
+            self._battle_active_max_hp_prev = 0
             self._battle_voluntary_switches_no_dmg = 0
             self._battle_dmg_at_last_switch = 0
             self._battle_entered_critical_wild = False
@@ -1418,7 +1421,9 @@ class PokemonEnv(gym.Env):
             and RamReader.party_hp(info) >= max(1, math.ceil(RamReader.party_max_hp(info) * 0.50))
         )
         if self._pending_event_save_flags > 0 and is_clean_overworld_save_frame:
-            self._progress.check_and_save(self.env, self._pending_event_save_flags, self.env_id)
+            clean_flags = RamReader.event_flags_sum(ram_array) if ram_array is not None else 0
+            if clean_flags > self._progress._best_flags_ever:
+                self._progress.check_and_save(self.env, clean_flags, self.env_id)
             self._pending_event_save_flags = 0
 
         if not _in_battle_now:
@@ -1556,6 +1561,12 @@ class PokemonEnv(gym.Env):
             # [FIX v17-C] Cap diferenciado: interior esgota rápido, exterior é abundante
             cap = CFG.map_explore_cap_interior if is_interior else CFG.map_explore_cap_exterior
             already_earned = self._explore_reward_per_map.get(map_key, 0.0)
+            if (
+                not is_new_map
+                and getattr(self._strategist, "is_farming_detected", False)
+                and (already_earned > 0.0 or is_frontier_backtrack)
+            ):
+                explore_r = 0.0
             if already_earned >= cap:
                 explore_r = 0.0
             else:
@@ -1714,7 +1725,14 @@ class PokemonEnv(gym.Env):
             vic_bonus *= CFG.backtrack_combat_scale
         step_reward += self._rewards.add("damage", dmg_reward)
 
-        if _in_battle_now and _cb2 == 0x08011101 and ram_array is not None:
+        enemy_hp_sw_now = RamReader.enemy_hp(info)
+        if (
+            _in_battle_now
+            and _cb2 == 0x08011101
+            and ram_array is not None
+            and enemy_hp_sw_now > 0
+            and vic_bonus == 0.0
+        ):
             p_mon_sw = RamReader.get_battle_mon(ram_array, 0)
             if p_mon_sw["max_hp"] > 0:
                 if self._stats.current_battle_damage > getattr(self, "_battle_dmg_at_last_switch", 0):
@@ -1722,7 +1740,18 @@ class PokemonEnv(gym.Env):
                 cur_active_key = (RamReader.get_active_battle_party_slot(ram_array), int(p_mon_sw["species"]))
                 prev_key = getattr(self, "_battle_active_key", None)
                 prev_hp = int(getattr(self, "_battle_active_hp_prev", 0))
-                if prev_key is not None and cur_active_key != prev_key and prev_hp > 0 and p_mon_sw["hp"] > 0:
+                same_species_flicker = (
+                    prev_key is not None
+                    and cur_active_key[1] == prev_key[1]
+                    and cur_active_key[1] != 0
+                )
+                if (
+                    prev_key is not None
+                    and cur_active_key != prev_key
+                    and not same_species_flicker
+                    and prev_hp > 0
+                    and p_mon_sw["hp"] > 0
+                ):
                     self._battle_voluntary_switches_no_dmg = getattr(self, "_battle_voluntary_switches_no_dmg", 0) + 1
                     self._battle_dmg_at_last_switch = self._stats.current_battle_damage
                     if self._battle_voluntary_switches_no_dmg >= 2:
@@ -1733,6 +1762,7 @@ class PokemonEnv(gym.Env):
                         )
                 self._battle_active_key = cur_active_key
                 self._battle_active_hp_prev = int(p_mon_sw["hp"])
+                self._battle_active_max_hp_prev = int(p_mon_sw["max_hp"])
 
         if idle_pen != 0.0:
             step_reward += self._rewards.add("idle_pen", idle_pen)

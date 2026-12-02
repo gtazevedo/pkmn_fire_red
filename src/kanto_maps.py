@@ -47,6 +47,9 @@ KANTO_LANDMARKS: dict[tuple[tuple[int, int], tuple[int, int]], tuple[tuple[int, 
     ((6, 1), (3, 2)): ((7, 8),),
     ((4, 0), (4, 0)): ((5, 5),),
     ((4, 0), (3, 0)): ((3, 8), (4, 8)),
+    ((4, 3), (4, 3)): ((6, 4),),
+    ((4, 3), (3, 0)): ((5, 12), (6, 12), (7, 12)),
+    ((5, 3), (3, 1)): ((3, 7), (4, 7), (5, 7)),
 }
 
 DOOR_STEP_DIRECTION: dict[tuple[tuple[int, int], tuple[int, int]], str] = {
@@ -79,6 +82,9 @@ DOOR_STEP_DIRECTION: dict[tuple[tuple[int, int], tuple[int, int]], str] = {
     ((6, 1), (3, 2)): "south",
     ((4, 0), (4, 0)): "interact",
     ((4, 0), (3, 0)): "south",
+    ((4, 3), (4, 3)): "interact",
+    ((4, 3), (3, 0)): "south",
+    ((5, 3), (3, 1)): "south",
 }
 
 
@@ -120,6 +126,14 @@ def _geometric_fallback_hint(
         if 1 <= px < 7:
             return "east"
         if px > 7:
+            return "west"
+        return "interact"
+    if (map_key, target_map_key) == ((4, 3), (4, 3)):
+        if py > 4:
+            return "north"
+        if 1 <= px < 6:
+            return "east"
+        if px > 6:
             return "west"
         return "interact"
     return default_hint

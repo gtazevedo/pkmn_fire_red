@@ -1383,7 +1383,7 @@ def test_v32l_frontier_backtrack_combat_heal_guard_parcel_detour_and_unprepared_
     assert env._rewards.tactical == 0.0
     assert env._rewards.heal == 0.0
 
-    # 2. Entrar em Route 22 (3,41) com lead < 70% (14/28) sem cura -> paga unprepared_route22_penalty (-15.0)
+    # 2. Entrar em Route 22 (3,41) com lead < 70% sem cura -> v32n mantem unprepared_route22_penalty == 0.0 (orientacao fica no Strategist)
     struct.pack_into("<HH", ram, p_base + 86, 14, 28)
     _set_state(3, 1, 20, 10)
     env.step(ActionSpace.NAMES.index("LEFT"))
@@ -1632,4 +1632,194 @@ def test_v32m_pokecenter_fadein_wait_bfs_compass_and_anti_farm_integration(tmp_p
     _set_pos(1, 0, 10, 12)
     env.step(ActionSpace.NAMES.index("LEFT"))
     assert env._rewards.milestone > ms_after_west
+    env._strategist.close()
+
+
+def test_v32n_clean_overworld_flag_recheck_and_no_false_switch_spam_on_levelup(tmp_path):
+    """Garante revalidacao de flags em overworld limpo e zero falso switch spam em level up / pos-KO."""
+    from src.advisor import RamAdvisor
+    from src.config import CFG, ActionSpace
+    from src.env import PokemonEnv
+    from src.progress import EpisodeStats, ProgressManager, RewardAccumulator
+    from src.strategist import Strategist
+    from src.vision import VisionEngine
+
+    ram = _make_full_ram()
+    sb1 = 0x025560
+    flags_start = sb1 + 0x0EE0
+    # Grava 5 flags permanentes em bytes permanentes (>= 0x04)
+    ram[flags_start + 5] = 0b00011111
+    ram[flags_start + (0x808 >> 3)] |= 1 << (0x808 & 7)  # volátil, deve ser ignorada
+
+    p_base = RamReader._PLAYER_PARTY_OFFSET
+    b1 = RamReader._BATTLE_MONS_OFFSET
+    # Party slot 0 = Bulbasaur Lv 11, slot 1 = Pidgey Lv 5, slot 2 = Rattata Lv 4
+    struct.pack_into("<H", ram, p_base + 32, 1)
+    ram[p_base + 84] = 11
+    struct.pack_into("<HH", ram, p_base + 86, 32, 32)
+    p1 = p_base + RamReader._MON_STRUCT_SIZE
+    struct.pack_into("<H", ram, p1 + 32, 16)
+    ram[p1 + 84] = 5
+    struct.pack_into("<HH", ram, p1 + 86, 19, 19)
+    p2 = p_base + 2 * RamReader._MON_STRUCT_SIZE
+    struct.pack_into("<H", ram, p2 + 32, 19)
+    ram[p2 + 84] = 4
+    struct.pack_into("<HH", ram, p2 + 86, 15, 15)
+
+    # Ativo em batalha = Pidgey (species 16, hp 19/19)
+    struct.pack_into("<H", ram, b1 + 0x00, 16)
+    struct.pack_into("<H", ram, b1 + 0x28, 19)
+    ram[b1 + 0x2A] = 5
+    struct.pack_into("<H", ram, b1 + 0x2C, 19)
+
+    state = {"cb2": 134571445, "in_battle": 0, "e_hp": 0}
+
+    def _cur_info():
+        return {
+            "map_bank": 3, "map_id": 1, "player_x": 20, "player_y": 20,
+            "gMain_callback2": state["cb2"], "in_battle": state["in_battle"], "script_lock": 0,
+            "p1_lvl": int(ram[p_base + 84]),
+            "p1_hp": struct.unpack_from("<H", ram, p_base + 86)[0],
+            "p1_maxhp": struct.unpack_from("<H", ram, p_base + 88)[0],
+            "p2_lvl": int(ram[p1 + 84]),
+            "p2_hp": struct.unpack_from("<H", ram, p1 + 86)[0],
+            "p2_maxhp": struct.unpack_from("<H", ram, p1 + 88)[0],
+            "e1_hp": state["e_hp"],
+        }
+
+    saved_calls = []
+
+    class FakeEm:
+        def get_state(self):
+            return b"STATE"
+
+    class StubRetroEnv:
+        em = FakeEm()
+        def get_ram(self):
+            return ram
+
+    env = PokemonEnv.__new__(PokemonEnv)
+    env.env_id = 0
+    env._fixed_state_file = None
+    env._enable_stochasticity = False
+    env.env = StubRetroEnv()
+    env._total_steps_ref = [3_000_000]
+    env._cached_total_steps = 3_000_000
+    env._stats = EpisodeStats()
+    env._stats.reset(_cur_info(), ram_array=ram)
+    env._rewards = RewardAccumulator()
+    env._advisor = RamAdvisor()
+    env._strategist = Strategist(advisor=env._advisor, async_mode=False)
+    env._strategist._ollama_cooldown_until = 1e18
+    env._progress = ProgressManager(progress_dir=str(tmp_path), state_file="/tmp/Start.state.gz")
+    env._progress._best_flags_ever = 5
+    orig_check = env._progress.check_and_save
+    env._progress.check_and_save = lambda emulator, flags, env_id: (saved_calls.append(flags), orig_check(emulator, flags, env_id))[1]
+    env._vision = VisionEngine()
+    env._episode_num = 1
+    env._farm_ratio_threshold = 0.90
+    env._map_history = []
+    env._last_map_transition_step = 0
+    env._stairs_loop_count = 0
+    env._explore_reward_per_map = {}
+    env._prev_map_key = (3, 1)
+    env._compass_bounds_per_map = {(3, 1): {"x_min": 20, "x_max": 20, "y_min": 20, "y_max": 20}}
+    env._compass_reward_per_map = {}
+    env._compass_min_bfs_per_map = {}
+    env._ever_left_interior = True
+    env._steps_interior_only = 0
+    env._battle_screenshot_saved = True
+    env._had_parcel_in_ep = False
+    env._had_teachy_tv_in_ep = False
+    env._parcel_delivered_in_ep = False
+    env._battle_potion_attempts = 0
+    env._battle_potion_cooldown = 0
+    env._battle_capture_attempts = 0
+    env._battle_capture_cooldown = 0
+    env._episode_tm_attempts = 0
+    env._mart_buy_rewarded_in_ep = False
+    env._mart_buy_attempts = 0
+    env._center_heal_macro_attempts = 0
+    env._spawn_map_rank = 0
+    env._spawn_healthy_frontier = False
+    env._frontier_party_dropped_crit = False
+    env._battle_is_backtrack_wild = False
+    env._route22_unprepared_penalized = False
+    env._frontier_advanced_maps = set()
+    env._owned_species_in_ep = {1, 16, 19}
+    env._prev_party_size_in_ep = 3
+    env._last_battle_best_slot = 0
+    env._last_battle_best_mult = 1.0
+    env._last_was_trainer_battle = False
+    env._battle_captured_this_battle = False
+    env._last_overworld_tile = ()
+    env._pending_event_save_flags = 6  # pico transitorio falso
+    env._steps_in_current_map = 2
+    env._last_overworld_move_action = None
+    env._last_script_lock = False
+    env._last_cb2 = 134571445
+    env._battle_switch_cooldown = 0
+    env._battle_active_key = None
+    env._battle_active_hp_prev = 0
+    env._battle_active_max_hp_prev = 0
+    env._battle_voluntary_switches_no_dmg = 0
+    env._battle_dmg_at_last_switch = 0
+    env._smart_flee_rewarded_since_heal = False
+    env._battle_entered_critical_wild = False
+    env._last_nav_hint = "north"
+    env._run_action = lambda act: (np.zeros((160, 240, 3), dtype=np.uint8), np.zeros((84, 84, 1), dtype=np.uint8), _cur_info())
+
+    # 1. Pico transitorio (_pending=6) com apenas 5 permanentes na RAM -> nao grava falso recorde
+    env.step(ActionSpace.NAMES.index("A"))
+    assert saved_calls == []
+    assert env._pending_event_save_flags == 0
+
+    # Nova flag permanente real (total=6) -> grava recorde com valor limpo 6
+    ram[flags_start + 6] = 0b00000001
+    env.step(ActionSpace.NAMES.index("A"))
+    assert saved_calls == [6]
+
+    # 2. Em batalha: flicker pós-KO e level-up (max_hp sobe 19->21, slot falha match) NAO pode punir switch spam
+    state["cb2"] = 0x08011101
+    state["in_battle"] = 1
+    state["e_hp"] = 12
+    idle_before = env._rewards.idle_pen
+    env.step(ActionSpace.NAMES.index("A"))
+
+    # Level up atualiza party max_hp antes de gBattleMons e depois atualiza max_hp + enemy_hp=0
+    ram[p1 + 84] = 6
+    struct.pack_into("<HH", ram, p1 + 86, 21, 21)
+    state["e_hp"] = 0
+    env.step(ActionSpace.NAMES.index("A"))
+    struct.pack_into("<H", ram, b1 + 0x28, 21)
+    ram[b1 + 0x2A] = 6
+    struct.pack_into("<H", ram, b1 + 0x2C, 21)
+    env.step(ActionSpace.NAMES.index("A"))
+    assert np.isclose(env._rewards.idle_pen, idle_before)
+
+    # 3. Troca voluntaria REAL 2x com inimigo vivo (enemy_hp=12) em nova batalha continua detectada e punida
+    state["cb2"] = 134571445
+    state["in_battle"] = 0
+    state["e_hp"] = 0
+    env.step(ActionSpace.NAMES.index("A"))  # sai para overworld entre batalhas
+
+    state["cb2"] = 0x08011101
+    state["in_battle"] = 1
+    state["e_hp"] = 12
+    struct.pack_into("<H", ram, b1 + 0x00, 16)
+    struct.pack_into("<H", ram, b1 + 0x28, 21)
+    ram[b1 + 0x2A] = 6
+    struct.pack_into("<H", ram, b1 + 0x2C, 21)
+    env.step(ActionSpace.NAMES.index("A"))  # inicia nova batalha (Pidgey)
+    struct.pack_into("<H", ram, b1 + 0x00, 19)
+    struct.pack_into("<H", ram, b1 + 0x28, 15)
+    ram[b1 + 0x2A] = 4
+    struct.pack_into("<H", ram, b1 + 0x2C, 15)
+    env.step(ActionSpace.NAMES.index("A"))  # troca 1 -> Rattata
+    struct.pack_into("<H", ram, b1 + 0x00, 1)
+    struct.pack_into("<H", ram, b1 + 0x28, 32)
+    ram[b1 + 0x2A] = 11
+    struct.pack_into("<H", ram, b1 + 0x2C, 32)
+    env.step(ActionSpace.NAMES.index("A"))  # troca 2 -> Bulbasaur (spam!)
+    assert np.isclose(env._rewards.idle_pen - idle_before, CFG.voluntary_switch_spam_penalty)
     env._strategist.close()

@@ -1114,12 +1114,16 @@ def test_v32l_pre_gary_heal_threshold_and_llm_heal_hallucination_guard(monkeypat
     g_vir = strat._heuristic_goal(ctx_vir)
     assert (g_vir.target_map_bank, g_vir.target_map_id) == (5, 4)
 
-    # Com Oak's Parcel em Viridian (3,1), 0 pocoes e 62.5% HP -> tambem pede cura antes de voltar a Rota 1
+    # Com Oak's Parcel em Viridian (3,1), 0 pocoes e 62.5% HP -> mantem foco direto na entrega em Pallet Lab
     struct.pack_into("<HH", ram, sb1 + 0x03B8, 349, 1)
     ctx_parcel = strat.build_context({**hurt_pre_gary, "p1_hp": 15}, ram, False, 121)
-    assert ctx_parcel["needs_center_heal"] is True
+    assert ctx_parcel["needs_center_heal"] is False
     g_parcel = strat._heuristic_goal(ctx_parcel)
-    assert (g_parcel.target_map_bank, g_parcel.target_map_id) == (5, 4)
+    assert (g_parcel.target_map_bank, g_parcel.target_map_id) == (3, 19)
+    # So desvia para cura carregando Parcel se estiver critico (< 25% HP ou desmaiado)
+    ctx_parcel_crit = strat.build_context({**hurt_pre_gary, "p1_hp": 5}, ram, False, 121)
+    assert ctx_parcel_crit["needs_center_heal"] is True
+    assert (strat._heuristic_goal(ctx_parcel_crit).target_map_bank, strat._heuristic_goal(ctx_parcel_crit).target_map_id) == (5, 4)
     struct.pack_into("<HH", ram, sb1 + 0x03B8, 0, 0)
 
     class FakeResp:
@@ -1280,4 +1284,49 @@ def test_v32m_kanto_bfs_navigation_pre_event_heal_and_anti_farm():
     # Nova Event Flag reseta o alerta de farm
     strat.update({"map_bank": 3, "map_id": 20, "player_x": 10, "player_y": 70, "p1_lvl": 10, "p1_hp": 24, "p1_maxhp": 24}, ram_pre, False, 126)
     assert strat.is_farming_detected is False
+    strat.close()
+
+
+def test_v32n_oak_lab_mart_landmarks_viridian_forest_commitment_and_non_punitive_heal():
+    import struct
+    from src.kanto_maps import KantoNavigator
+
+    nav = KantoNavigator()
+    ram_lab, sb1 = _make_ram_with_map_layout(14, 14, blocked_coords={(6, 3)})
+    # Dentro do Oak's Lab (4,3) -> Prof. Oak em (6,3), tile alvo (6,4)
+    h_far, d_far = nav.get_direction_and_distance(ram_lab, (4, 3), 6, 10, (4, 3))
+    assert h_far == "north" and d_far == 6
+    h_oak, d_oak = nav.get_direction_and_distance(ram_lab, (4, 3), 6, 4, (4, 3))
+    assert h_oak == "interact" and d_oak == 0
+    # Saida do Oak's Lab (4,3) -> (3,0) e Viridian Mart (5,3) -> (3,1)
+    h_exit_lab, d_exit_lab = nav.get_direction_and_distance(ram_lab, (4, 3), 6, 10, (3, 0))
+    assert h_exit_lab == "south" and d_exit_lab == 2
+    ram_mart, _ = _make_ram_with_map_layout(12, 9, blocked_coords=set())
+    h_exit_mart, d_exit_mart = nav.get_direction_and_distance(ram_mart, (5, 3), 4, 3, (3, 1))
+    assert h_exit_mart == "south" and d_exit_mart == 4
+
+    # Compromisso em Viridian Forest (1,0): em 51% HP (42/82) mantem meta no North Gate (15,2)
+    ram_vf, sb1_vf = _make_ram_with_map_layout(55, 69, blocked_coords=set())
+    ram_vf[sb1_vf + 0x0FE5] = 0x02
+    strat = Strategist(advisor=RamAdvisor(), async_mode=False)
+    strat._ollama_cooldown_until = 1e18
+    vf_info = {
+        "map_bank": 1, "map_id": 0, "player_x": 20, "player_y": 30, "badges": 0,
+        "p1_lvl": 11, "p1_hp": 17, "p1_maxhp": 32,
+        "p2_lvl": 5, "p2_hp": 12, "p2_maxhp": 25,
+        "p3_lvl": 4, "p3_hp": 13, "p3_maxhp": 25,
+    }
+    ctx_vf = strat.build_context(vf_info, ram_vf, False, 125)
+    assert ctx_vf["needs_center_heal"] is False
+    g_vf = strat._heuristic_goal(ctx_vf, ram_array=ram_vf)
+    assert (g_vf.target_map_bank, g_vf.target_map_id) == (15, 2)
+
+    # Em emergencia critica (< 25% HP) dentro de (1,0), libera cura
+    vf_crit = {**vf_info, "p1_hp": 5, "p2_hp": 5, "p3_hp": 5}
+    assert strat.build_context(vf_crit, ram_vf, False, 125)["needs_center_heal"] is True
+
+    # Recuo saudavel da Viridian Forest (rank=15) ao PokéCenter (5,4) suprime bonus de cura sem punir (pen=0.0)
+    strat.reset({**vf_info, "map_bank": 1, "map_id": 0}, ram_vf)
+    auth_bt, pen_bt = strat.record_heal_event((5, 4), 20, 32, 32, 20 / 32, 0, has_parcel=False, has_pokedex=True, badges=0, potions=0)
+    assert auth_bt is False and pen_bt == 0.0
     strat.close()

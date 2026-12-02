@@ -78,9 +78,9 @@ class Config:
     ollama_timeout_sec:          float = 15.0
     strategist_stagnation_steps: int   = 500
     strategist_goal_bonus:       float = 15.0
-    strategist_farm_loop_penalty: float = -10.0
-    strategist_farm_wild_penalty: float = -8.0
-    strategist_farm_episode_cap:  float = -45.0
+    strategist_farm_loop_penalty: float = -3.0
+    strategist_farm_wild_penalty: float = -2.0
+    strategist_farm_episode_cap:  float = -18.0
     dialog_repeat_penalty:       float = -0.001
 
     # --- training ---
@@ -134,11 +134,11 @@ class Config:
     explore_weight_outdoor_bonus: float = 0.5
     explore_novelty_floor:        float = 0.50
 
-    # [FIX v18.3] Novas recompensas inspiradas em Peter Whiddy
+    # [FIX v18.3 / v32n] Cura equilibrada para não competir com avanço de mapa/dungeon
     max_op_level_reward_scale: float = 0.2
-    heal_reward_scale:         float = 80.0
+    heal_reward_scale:         float = 25.0
     heal_min_prior_hp_ratio:   float = 0.70
-    center_full_heal_bonus:    float = 60.0
+    center_full_heal_bonus:    float = 15.0
     # Quando o agente esgotar os tiles do mapa, ele ganha uma punição de tempo leve
     max_explore_reward_per_map: float = 150.0
     stale_map_penalty:          float = 0.0
@@ -181,13 +181,13 @@ class Config:
     battle_b_penalty:     float = 0.0
     battle_b_threshold:   int   = 999  # Disable b penalty
     
-    # [FIX v31 / v32d] Whiteout reforçado (-30) e guarda anti-entrada suicida em grama (<35% HP e 0 Poções)
-    whiteout_penalty:          float = -60.0
+    # [FIX v31 / v32d / v32n] Punições suavizadas para deixar a política livre sem distorcer a Value Net
+    whiteout_penalty:          float = -30.0
     whiteout_idle_multiplier:  float = 0.0
     terminate_on_whiteout:     bool  = True
     wild_grind_penalty:        float = 0.0
-    low_hp_battle_penalty:     float = -25.0
-    unprepared_route22_penalty: float = -15.0
+    low_hp_battle_penalty:     float = -5.0
+    unprepared_route22_penalty: float = 0.0
 
     # [FIX v12-B / v13-A] Anti-farming: threshold RANDOMIZADO por episódio
     # v12 usava 0.60 fixo → agente calibrou farming em exatamente 0.60.
@@ -218,13 +218,13 @@ class Config:
     potion_trigger_hp_pct:                float = 0.38
     potion_macro_bonus:                   float = 25.0
     mart_buy_bonus:                       float = 80.0
-    center_heal_macro_bonus:              float = 35.0
+    center_heal_macro_bonus:              float = 10.0
     super_effective_bonus:                float = 3.0
     flee_trainer_penalty:                 float = -5.0
     flee_trainer_cursor_penalty:          float = -1.0
     status_move_spam_penalty:             float = -1.5
     voluntary_switch_spam_penalty:        float = -4.0
-    unnecessary_flee_penalty:             float = -25.0
+    unnecessary_flee_penalty:             float = -8.0
     smart_flee_bonus:                     float = 25.0
     forced_switch_bonus:                  float = 10.0
 

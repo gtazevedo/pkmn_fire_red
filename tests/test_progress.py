@@ -76,26 +76,26 @@ def test_episode_stats_monotonic_events_and_reward_accumulator():
     flags_start = sb1 + 0x0EE0
 
     stats = EpisodeStats()
-    ram[flags_start] = 0b00000011  # 2 flags iniciais
+    ram[flags_start + 5] = 0b00000011  # 2 flags iniciais permanentes
     stats.reset({}, ram_array=ram)
     assert stats.max_event_sum == 2
 
     # Sobe para 4 flags (+2 novas -> +80.0)
-    ram[flags_start] = 0b00001111
+    ram[flags_start + 5] = 0b00001111
     rew, total = stats.update_events(ram)
     assert rew == 80.0 and total == 4
 
     # Desliga e religa flag: NÃO pode pagar de novo (anti-reward hacking)
-    ram[flags_start] = 0b00000111
+    ram[flags_start + 5] = 0b00000111
     rew_drop, _ = stats.update_events(ram)
     assert rew_drop == 0.0
 
-    ram[flags_start] = 0b00001111
+    ram[flags_start + 5] = 0b00001111
     rew_reup, _ = stats.update_events(ram)
     assert rew_reup == 0.0
 
     # Nova flag real (5 flags) -> +40.0
-    ram[flags_start] = 0b00011111
+    ram[flags_start + 5] = 0b00011111
     rew_new, total_new = stats.update_events(ram)
     assert rew_new == 40.0 and total_new == 5
 
@@ -268,12 +268,12 @@ def test_anti_battle_junkie_fatigue_whiteout_and_level_cap(tmp_path):
     assert stats.update_level(10, env_id=0, badges=0, in_battle=True, has_parcel=True) == CFG.levelup_weight * 0.5
     stats.max_level = 9  # restaura baseline 9 para o teste de teto abaixo (12 - 9 = 3)
 
-    # Whiteout aplica penalidade -60.0 com terminate_on_whiteout=True; entrada critica sem pocoes pune -25.0
+    # Whiteout aplica penalidade -30.0 com terminate_on_whiteout=True; entrada critica sem pocoes pune -5.0
     _, _, _, _, whiteout_pen, _ = stats.update_battle(True, 20, 0, False, None, 0, 1, (6, 2, 5, 5), 9)
-    assert whiteout_pen == CFG.whiteout_penalty == -60.0
+    assert whiteout_pen == CFG.whiteout_penalty == -30.0
     assert CFG.terminate_on_whiteout is True
     assert CFG.wild_grind_penalty == 0.0
-    assert CFG.low_hp_battle_penalty == -25.0
+    assert CFG.low_hp_battle_penalty == -5.0
 
     # Teto de nivel por insignia fora de batalha: lvl 24 paga, lvl 25 sem insignia paga 0, com 1 insignia volta a pagar
     stats.max_level = 21

@@ -22,10 +22,10 @@ def test_saveblock1_and_event_flags():
     ram = _make_ram(sb1_offset=0x025000)
     assert RamReader.get_saveblock1_ptr(ram) == 0x025000
 
-    # Escreve bits em event flags (offset 0x0EE0 dentro do SaveBlock1)
+    # Escreve bits em event flags permanentes (offset 0x0EE0 dentro do SaveBlock1; bytes 0..3 são voláteis)
     flags_start = 0x025000 + 0x0EE0
-    ram[flags_start] = 0b10101100  # 4 bits
-    ram[flags_start + 5] = 0b11111111  # 8 bits
+    ram[flags_start + 5] = 0b10101100  # 4 bits permanentes
+    ram[flags_start + 10] = 0b11111111  # 8 bits permanentes
     assert RamReader.event_flags_sum(ram) == 12
 
     # Key items (Oak's Parcel = 349, qty = 1)
@@ -297,3 +297,20 @@ def test_hm_obstacles_map_to_blocked_while_npcs_stay_tile_npc():
     assert grid[4, 3] == RamReader.TILE_BLOCKED  # Rock Smash
     assert grid[3, 4] == RamReader.TILE_BLOCKED  # Strength boulder
     assert grid[5, 4] == RamReader.TILE_NPC      # NPC normal preserva TILE_NPC
+
+
+def test_v32n_volatile_event_flags_excluded_and_permanent_preserved():
+    ram = _make_ram(sb1_offset=0x025000)
+    flags_start = 0x025000 + 0x0EE0
+
+    # Flags volateis (0x000..0x01F, 0x3E9 no byte 0x7D, 0x808 no byte 0x101) devem ser ignoradas
+    ram[flags_start + 0x00] = 0xFF
+    ram[flags_start + 0x03] = 0xFF
+    ram[flags_start + (0x3E9 >> 3)] |= 1 << (0x3E9 & 7)
+    ram[flags_start + (0x808 >> 3)] |= 1 << (0x808 & 7)
+    assert RamReader.event_flags_sum(ram) == 0
+
+    # Flags permanentes (0x566 Bug Catcher Rick, 0x820 badge, 0x829 Pokedex) devem ser contadas
+    for flag_id in (0x566, 0x820, 0x829):
+        ram[flags_start + (flag_id >> 3)] |= 1 << (flag_id & 7)
+    assert RamReader.event_flags_sum(ram) == 3
