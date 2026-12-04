@@ -216,8 +216,8 @@ class Config:
     pokeball_throw_bonus:                 float = 5.0
     max_capture_macro_attempts_per_battle: int  = 2
     potion_trigger_hp_pct:                float = 0.38
-    potion_macro_bonus:                   float = 25.0
-    mart_buy_bonus:                       float = 80.0
+    potion_macro_bonus:                   float = 5.0
+    mart_buy_bonus:                       float = 10.0
     center_heal_macro_bonus:              float = 10.0
     super_effective_bonus:                float = 3.0
     flee_trainer_penalty:                 float = -5.0

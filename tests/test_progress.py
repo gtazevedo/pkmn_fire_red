@@ -517,3 +517,26 @@ def test_v32i_dungeon_bank1_parity_for_exploration_and_fatigue():
     stats.current_battle_map = (1, 0)
     stats.map_battles[(1, 0)] = 4
     assert stats.current_battle_fatigue(has_parcel=False, party_level=16, badges=0, max_mon_level=9) == 1.0
+
+
+def test_v32o_monotonic_map_rank_blocks_low_rank_milestone_clutter(tmp_path):
+    (tmp_path / "events_126_m15_1_0.state").write_bytes(b"FOREST126")
+    pm = ProgressManager(progress_dir=str(tmp_path), state_file="/tmp/Start.state.gz")
+    assert pm._best_flags_ever == 126
+    assert pm._best_map_rank == 15
+
+    # Ao bater novo recorde de flags (127), _best_map_rank deve permanecer monotônico (15)
+    fake_emu = SimpleNamespace(em=SimpleNamespace(get_state=lambda: b"NEW127"))
+    pm.check_and_save(fake_emu, 127, env_id=0)
+    assert pm._best_flags_ever == 127
+    assert pm._best_map_rank == 15
+
+    # Mapas de rank menor (Route 1 rank=11, Viridian rank=12) nao devem gerar states extras mesmo com flags > 127
+    pm.check_and_save_map_milestone(fake_emu, 128, (3, 19), env_id=0, has_pokedex=True)
+    pm.check_and_save_map_milestone(fake_emu, 128, (3, 1), env_id=0, has_pokedex=True)
+    assert not (tmp_path / "events_128_m11_3_19.state").exists()
+    assert not (tmp_path / "events_128_m12_3_1.state").exists()
+
+    # Mapa no rank atual ou superior (>= 15) continua salvando milestone
+    pm.check_and_save_map_milestone(fake_emu, 128, (1, 0), env_id=0, has_pokedex=True)
+    assert (tmp_path / "events_128_m15_1_0.state").exists()

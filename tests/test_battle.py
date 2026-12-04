@@ -1823,3 +1823,145 @@ def test_v32n_clean_overworld_flag_recheck_and_no_false_switch_spam_on_levelup(t
     env.step(ActionSpace.NAMES.index("A"))  # troca 2 -> Bulbasaur (spam!)
     assert np.isclose(env._rewards.idle_pen - idle_before, CFG.voluntary_switch_spam_penalty)
     env._strategist.close()
+
+
+def test_v32o_deflated_mart_potion_bonuses_and_dungeon_backtrack_mart_suppression(tmp_path):
+    """Garante desinflamento de Mart/Potion (10.0 / 5.0) e supressao nao-punitiva do Mart em recuo da Viridian Forest."""
+    from src.advisor import RamAdvisor
+    from src.config import CFG, ActionSpace
+    from src.env import PokemonEnv
+    from src.progress import EpisodeStats, ProgressManager, RewardAccumulator
+    from src.strategist import Strategist
+    from src.vision import VisionEngine
+
+    assert np.isclose(CFG.mart_buy_bonus, 10.0)
+    assert np.isclose(CFG.potion_macro_bonus, 5.0)
+
+    enc32 = 0x11223344
+    k16 = enc32 & 0xFFFF
+    ram = _make_full_ram(enc32=enc32)
+    sb1 = 0x025560
+    ram[sb1 + RamReader._POKEDEX_FLAG_OFFSET] = RamReader._POKEDEX_FLAG_MASK
+    struct.pack_into("<I", ram, sb1 + 0x0290, 2000 ^ enc32)  # 2000 dinheiro
+    struct.pack_into("<HH", ram, sb1 + 0x0310, 13, 1 ^ k16)  # 1 Potion
+    struct.pack_into("<HH", ram, sb1 + 0x0430, 4, 1 ^ k16)   # 1 Poke Ball
+
+    p_base = RamReader._PLAYER_PARTY_OFFSET
+    struct.pack_into("<H", ram, p_base + 32, 1)
+    ram[p_base + 84] = 11
+    struct.pack_into("<HH", ram, p_base + 86, 32, 32)
+
+    # 1. Strategist suprime tactical_signal mart_buy quando best_rank >= 15 e ha >=1 Potion & >=1 Ball
+    strat = Strategist(advisor=RamAdvisor(), async_mode=False)
+    strat._ollama_cooldown_until = 1e18
+    strat.reset(
+        {"map_bank": 1, "map_id": 0, "player_x": 20, "player_y": 30, "badges": 0, "p1_lvl": 11, "p1_hp": 32, "p1_maxhp": 32},
+        ram,
+    )
+    assert strat._farm_best_rank == 15
+    strat.update(
+        {"map_bank": 5, "map_id": 3, "player_x": 4, "player_y": 5, "badges": 0, "p1_lvl": 11, "p1_hp": 32, "p1_maxhp": 32},
+        ram, False, 126,
+    )
+    assert np.isclose(strat.get_tactical_signal(), 0.0)
+    # Mas se ficar realmente zerado (0 potions), sinaliza mart_buy
+    struct.pack_into("<HH", ram, sb1 + 0x0310, 13, 0 ^ k16)
+    strat.update(
+        {"map_bank": 5, "map_id": 3, "player_x": 4, "player_y": 5, "badges": 0, "p1_lvl": 11, "p1_hp": 32, "p1_maxhp": 32},
+        ram, False, 126,
+    )
+    assert np.isclose(strat.get_tactical_signal(), 1.0)
+    strat.close()
+
+    # 2. Integracao PokemonEnv: comprar no Viridian Mart (5,3) apos spawn rank=15 conclui compra com 0.0 bonus e 0 punicao
+    def _cur_info():
+        return {
+            "map_bank": 5, "map_id": 3, "player_x": 4, "player_y": 5,
+            "gMain_callback2": 134571445, "in_battle": 0, "script_lock": 0,
+            "p1_lvl": 11, "p1_hp": 32, "p1_maxhp": 32,
+        }
+
+    class StubRetroEnv:
+        def get_ram(self):
+            return ram
+
+    env = PokemonEnv.__new__(PokemonEnv)
+    env.env_id = 0
+    env._fixed_state_file = None
+    env._enable_stochasticity = False
+    env.env = StubRetroEnv()
+    env._total_steps_ref = [3_000_000]
+    env._cached_total_steps = 3_000_000
+    env._stats = EpisodeStats()
+    env._stats.reset(_cur_info(), ram_array=ram)
+    env._rewards = RewardAccumulator()
+    env._advisor = RamAdvisor()
+    env._strategist = Strategist(advisor=env._advisor, async_mode=False)
+    env._strategist._ollama_cooldown_until = 1e18
+    env._progress = ProgressManager(progress_dir=str(tmp_path), state_file="/tmp/Start.state.gz")
+    env._vision = VisionEngine()
+    env._episode_num = 1
+    env._farm_ratio_threshold = 0.90
+    env._map_history = []
+    env._last_map_transition_step = 0
+    env._stairs_loop_count = 0
+    env._explore_reward_per_map = {}
+    env._prev_map_key = (5, 3)
+    env._compass_bounds_per_map = {(5, 3): {"x_min": 4, "x_max": 4, "y_min": 5, "y_max": 5}}
+    env._compass_reward_per_map = {}
+    env._compass_min_bfs_per_map = {}
+    env._ever_left_interior = True
+    env._steps_interior_only = 0
+    env._battle_screenshot_saved = True
+    env._had_parcel_in_ep = False
+    env._had_teachy_tv_in_ep = False
+    env._parcel_delivered_in_ep = False
+    env._battle_potion_attempts = 0
+    env._battle_potion_cooldown = 0
+    env._battle_capture_attempts = 0
+    env._battle_capture_cooldown = 0
+    env._episode_tm_attempts = 0
+    env._mart_buy_rewarded_in_ep = False
+    env._mart_buy_attempts = 0
+    env._center_heal_macro_attempts = 0
+    env._spawn_map_rank = 15
+    env._spawn_healthy_frontier = False
+    env._frontier_party_dropped_crit = False
+    env._battle_is_backtrack_wild = False
+    env._route22_unprepared_penalized = False
+    env._frontier_advanced_maps = set()
+    env._owned_species_in_ep = {1}
+    env._prev_party_size_in_ep = 1
+    env._last_battle_best_slot = 0
+    env._last_battle_best_mult = 1.0
+    env._last_was_trainer_battle = False
+    env._battle_captured_this_battle = False
+    env._last_overworld_tile = ()
+    env._pending_event_save_flags = 0
+    env._steps_in_current_map = 2
+    env._last_overworld_move_action = None
+    env._last_script_lock = False
+    env._last_cb2 = 134571445
+    env._battle_switch_cooldown = 0
+    env._battle_active_key = None
+    env._battle_active_hp_prev = 0
+    env._battle_active_max_hp_prev = 0
+    env._battle_voluntary_switches_no_dmg = 0
+    env._battle_dmg_at_last_switch = 0
+    env._smart_flee_rewarded_since_heal = False
+    env._battle_entered_critical_wild = False
+    env._last_nav_hint = "south"
+    env._run_action = lambda act: (np.zeros((160, 240, 3), dtype=np.uint8), np.zeros((84, 84, 1), dtype=np.uint8), _cur_info())
+
+    def fake_mart_macro(n_potions, n_balls):
+        struct.pack_into("<HH", ram, sb1 + 0x0310, 13, 3 ^ k16)
+        struct.pack_into("<HH", ram, sb1 + 0x0430, 4, 5 ^ k16)
+        struct.pack_into("<I", ram, sb1 + 0x0290, 900 ^ enc32)
+        env._last_macro_info = _cur_info()
+
+    env._run_mart_buy_macro = fake_mart_macro
+    env.step(ActionSpace.NAMES.index("TACTICAL_MACRO"))
+    assert env._rewards.tactical == 0.0
+    assert env._rewards.idle_pen == 0.0
+    assert env._mart_buy_rewarded_in_ep is False
+    env._strategist.close()

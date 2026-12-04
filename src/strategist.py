@@ -329,11 +329,17 @@ class Strategist:
         potions = int(context.get("potions", 0))
         balls = int(context.get("pokeballs", 0))
         money = int(context.get("money", 0))
+        best_rank = int(context.get("best_rank", 0))
+        need_mart_restock = (
+            ((potions == 0 and money >= 300) or (balls == 0 and money >= 200))
+            if (bank, mid) == (5, 3) and best_rank >= 15
+            else ((potions < 2 and money >= 300) or (balls < 3 and money >= 200))
+        )
         if (
             (bank, mid) in ((5, 3), (6, 0))
             and not context.get("has_oaks_parcel", False)
             and context.get("has_pokedex", False)
-            and ((potions < 2 and money >= 300) or (balls < 3 and money >= 200))
+            and need_mart_restock
         ):
             return "mart_buy", 1.0
         party_hp = int(context.get("party_hp", 0))
@@ -454,6 +460,7 @@ class Strategist:
             "injured_count": int(pm["injured_count"]),
             "needs_center_heal": needs_center_heal,
             "upcoming_major_event": upcoming_major_event,
+            "best_rank": self._farm_best_rank,
             "parcel_heals_count": self._parcel_heals_count,
             "party_hp": party_hp,
             "party_max_hp": party_max_hp,

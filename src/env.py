@@ -1158,8 +1158,15 @@ class PokemonEnv(gym.Env):
                 balls_after = RamReader.get_pokeballs_count(ram_after)
                 money_after = RamReader.get_money(ram_after)
                 if (potions_after > potions or balls_after > balls) and money_after <= money_now:
-                    if not self._mart_buy_rewarded_in_ep and not (
-                        getattr(self, "_spawn_healthy_frontier", False) and potions >= 1 and balls >= 1
+                    is_dungeon_backtrack_mart = (
+                        getattr(self, "_spawn_map_rank", 0) >= 15 and mk_now == (5, 3)
+                    )
+                    if (
+                        not self._mart_buy_rewarded_in_ep
+                        and not is_dungeon_backtrack_mart
+                        and not (
+                            getattr(self, "_spawn_healthy_frontier", False) and potions >= 1 and balls >= 1
+                        )
                     ):
                         macro_reward += CFG.mart_buy_bonus
                         self._mart_buy_rewarded_in_ep = True

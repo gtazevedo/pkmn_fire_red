@@ -178,7 +178,6 @@ class ProgressManager:
                     f"Saved/Loaded → {state_path}"
                 )
                 self._best_flags_ever = total_flags
-                self._best_map_rank = 0
             except Exception as e:
                 log.warning(f"[Env {env_id}] Falha ao salvar state de flag: {e}")
         return 0.0
@@ -200,7 +199,7 @@ class ProgressManager:
             rank = self.MAP_PROGRESSION_RANK.get(map_key, 0)
         if rank == 0:
             return 0.0
-        if rank > self._best_map_rank or total_flags > self._best_flags_ever:
+        if rank > self._best_map_rank or (rank >= self._best_map_rank and total_flags > self._best_flags_ever):
             state_path = os.path.join(
                 self._progress_dir,
                 f"events_{total_flags:03d}_m{rank:02d}_{map_key[0]}_{map_key[1]}.state",
